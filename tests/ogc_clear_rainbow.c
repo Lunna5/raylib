@@ -3,10 +3,11 @@
 
 int main(void)
 {
-    InitWindow(640, 480, "raylib OGC MVP - Dolphin Test");
+    InitWindow(640, 480, "raylib [ogc] test - clear rainbow");
     SetTargetFPS(60);
 
-    TraceLog(LOG_INFO, "MVP: Loop starting on GX (%dx%d)", GetScreenWidth(), GetScreenHeight());
+    TraceLog(LOG_INFO, "TEST: Clear rainbow loop starting on GX (%dx%d)",
+             GetScreenWidth(), GetScreenHeight());
 
     int frame = 0;
 
@@ -21,7 +22,7 @@ int main(void)
 
         if ((frame % 60) == 0)
         {
-            TraceLog(LOG_INFO, "MVP: frame=%d time=%.2fs fps=%d", frame, t, GetFPS());
+            TraceLog(LOG_INFO, "TEST: frame=%d time=%.2fs fps=%d", frame, t, GetFPS());
         }
         frame++;
     }

@@ -57,4 +57,9 @@ if (${BUILD_EXAMPLES})
   add_subdirectory(examples)
 endif()
 
+if (${BUILD_TESTS})
+  message(STATUS "Building tests is enabled")
+  add_subdirectory(tests)
+endif()
+
 enable_testing()
