@@ -1,63 +1,64 @@
 /**********************************************************************************************
-*
-*   rcore_ogc - Functions to manage video output, graphics device and inputs
-*
-*   PLATFORM: OGC (Nintendo Wii / Nintendo GameCube)
-*       - Nintendo Wii (HW_RVL)
-*       - Nintendo GameCube (HW_DOL)
-*
-*   LIMITATIONS:
-*       - Input polling is not yet implemented (PollInputEvents only checks Reset/Power exit state)
-*       - Storage/filesystem initialization (SD/USB/DVD) is not yet implemented
-*       - Single fullscreen output using VIDEO_GetPreferredMode(NULL); desktop window management,
-*         clipboard, cursor styles, and OpenURL() are not available
-*       - Monitor query functions (width, height, refresh rate) currently return stub values
-*       - SwapScreenBuffer() is always VSync-locked via VIDEO_WaitVSync()
-*
-*   POSSIBLE IMPROVEMENTS:
-*       - Implement controller/input polling (PAD for GameCube, WPAD/IR/extensions for Wii)
-*       - Implement gamepad vibration support (PAD_ControlMotor / WPAD_Rumble)
-*       - Initialize filesystem access (e.g. libfat for SD/USB) in InitPlatform()
-*       - Return actual VI dimensions and refresh rate from GetMonitor*() using platform.videoMode
-*
-*   ADDITIONAL NOTES:
-*       - TRACELOG() function is located in raylib [utils] module
-*       - Uses double-buffered uncached XFB (MEM_K0_TO_K1) with GX_CopyDisp() for EFB-to-XFB copy
-*       - High-resolution timing uses the PowerPC Time Base via gettime() and TB_TIMER_CLOCK
-*       - Console Reset/Power buttons are captured through libogc callbacks: Power calls
-*         SYS_POWEROFF on Wii; Reset triggers SYS_HOTRESET on GameCube and returns to loader
-*         (e.g. Homebrew Channel) on Wii
-*
-*   CONFIGURATION:
-*       #define HW_RVL
-*           Selects Nintendo Wii paths (Wii Reset callback signature, SYS_SetPowerCallback,
-*           and SYS_POWEROFF). When undefined, compiles for Nintendo GameCube (HW_DOL)
-*
-*   DEPENDENCIES:
-*       - devkitPPC (PowerPC EABI toolchain)
-*       - libogc (gccore: VIDEO, GX, SYS; ogc/lwp_watchdog)
-*
-*
-*   LICENSE: zlib/libpng
-*
-*   Copyright (c) 2013-2026 Ramon Santamaria (@raysan5) and contributors
-*
-*   This software is provided "as-is", without any express or implied warranty. In no event
-*   will the authors be held liable for any damages arising from the use of this software.
-*
-*   Permission is granted to anyone to use this software for any purpose, including commercial
-*   applications, and to alter it and redistribute it freely, subject to the following restrictions:
-*
-*     1. The origin of this software must not be misrepresented; you must not claim that you
-*     wrote the original software. If you use this software in a product, an acknowledgment
-*     in the product documentation would be appreciated but is not required.
-*
-*     2. Altered source versions must be plainly marked as such, and must not be misrepresented
-*     as being the original software.
-*
-*     3. This notice may not be removed or altered from any source distribution.
-*
-**********************************************************************************************/
+ *
+ *   rcore_ogc - Functions to manage video output, graphics device and inputs
+ *
+ *   PLATFORM: OGC (Nintendo Wii / Nintendo GameCube)
+ *       - Nintendo Wii (HW_RVL)
+ *       - Nintendo GameCube (HW_DOL)
+ *
+ *   LIMITATIONS:
+ *       - Input polling is not yet implemented (PollInputEvents only checks Reset/Power exit state)
+ *       - Storage/filesystem initialization (SD/USB/DVD) is not yet implemented
+ *       - Single fullscreen output using VIDEO_GetPreferredMode(NULL); desktop window management,
+ *         clipboard, cursor styles, and OpenURL() are not available
+ *       - Monitor query functions (width, height, refresh rate) currently return stub values
+ *       - SwapScreenBuffer() is always VSync-locked via VIDEO_WaitVSync()
+ *
+ *   POSSIBLE IMPROVEMENTS:
+ *       - Implement controller/input polling (PAD for GameCube, WPAD/IR/extensions for Wii)
+ *       - Implement gamepad vibration support (PAD_ControlMotor / WPAD_Rumble)
+ *       - Initialize filesystem access (e.g. libfat for SD/USB) in InitPlatform()
+ *       - Return actual VI dimensions and refresh rate from GetMonitor*() using platform.videoMode
+ *
+ *   ADDITIONAL NOTES:
+ *       - TRACELOG() function is located in raylib [utils] module
+ *       - Uses double-buffered uncached XFB (MEM_K0_TO_K1) with GX_CopyDisp() for EFB-to-XFB copy
+ *       - High-resolution timing uses the PowerPC Time Base via gettime() and TB_TIMER_CLOCK
+ *       - Console Reset/Power buttons are captured through libogc callbacks: Power calls
+ *         SYS_POWEROFF on Wii; Reset triggers SYS_HOTRESET on GameCube and returns to loader
+ *         (e.g. Homebrew Channel) on Wii
+ *
+ *   CONFIGURATION:
+ *       #define HW_RVL
+ *           Selects Nintendo Wii paths (Wii Reset callback signature, SYS_SetPowerCallback,
+ *           and SYS_POWEROFF). When undefined, compiles for Nintendo GameCube (HW_DOL)
+ *
+ *   DEPENDENCIES:
+ *       - devkitPPC (PowerPC EABI toolchain)
+ *       - libogc (gccore: VIDEO, GX, SYS; ogc/lwp_watchdog)
+ *
+ *
+ *   LICENSE: zlib/libpng
+ *
+ *   Copyright (c) 2013-2026 Ramon Santamaria (@raysan5) and contributors
+ *
+ *   This software is provided "as-is", without any express or implied warranty. In no event
+ *   will the authors be held liable for any damages arising from the use of this software.
+ *
+ *   Permission is granted to anyone to use this software for any purpose, including commercial
+ *   applications, and to alter it and redistribute it freely, subject to the following
+ * restrictions:
+ *
+ *     1. The origin of this software must not be misrepresented; you must not claim that you
+ *     wrote the original software. If you use this software in a product, an acknowledgment
+ *     in the product documentation would be appreciated but is not required.
+ *
+ *     2. Altered source versions must be plainly marked as such, and must not be misrepresented
+ *     as being the original software.
+ *
+ *     3. This notice may not be removed or altered from any source distribution.
+ *
+ **********************************************************************************************/
 
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
@@ -76,10 +77,11 @@
 //----------------------------------------------------------------------------------
 typedef struct
 {
-    GXRModeObj* videoMode;  // Video mode object
-    void* xfb[2];           // Framebuffers (double buffering)
-    u32 xfbIndex;           // Framebuffer index
-    bool initialized;       // Platform initialized flag
+    GXRModeObj* videoMode;    // Video mode object
+    void* xfb[2];             // Framebuffers (double buffering)
+    u32 xfbIndex;             // Framebuffer index
+    double rumbleEndTime[4];  // Rumble end times for each controller
+    bool initialized;         // Platform initialized flag
 } PlatformData;
 
 typedef enum
@@ -415,9 +417,19 @@ int SetGamepadMappings(const char* mappings)
 // Set gamepad vibration
 void SetGamepadVibration(int gamepad, float leftMotor, float rightMotor, float duration)
 {
-    TRACELOG(LOG_WARNING, "SetGamepadVibration() not implemented on target platform");
-}
+    if ((gamepad < 0) || (gamepad >= 4) || !CORE.Input.Gamepad.ready[gamepad]) return;
 
+    if (((leftMotor > 0.0f) || (rightMotor > 0.0f)) && (duration > 0.0f))
+    {
+        PAD_ControlMotor(gamepad, PAD_MOTOR_RUMBLE);
+        platform.rumbleEndTime[gamepad] = GetTime() + (double)duration;
+    }
+    else
+    {
+        PAD_ControlMotor(gamepad, PAD_MOTOR_STOP);
+        platform.rumbleEndTime[gamepad] = 0.0;
+    }
+}
 // Set mouse position XY
 void SetMousePosition(int x, int y)
 {
@@ -437,6 +449,21 @@ const char* GetKeyName(int key)
     return "";
 }
 
+static float NormalizePadStick(s8 value)
+{
+    return (value < 0) ? ((float)value / 128.0f) : ((float)value / 127.0f);
+}
+
+static void UpdatePadButton(int gamepad, int button, bool pressed)
+{
+    CORE.Input.Gamepad.currentButtonState[gamepad][button] = pressed ? 1 : 0;
+
+    if (pressed && (CORE.Input.Gamepad.previousButtonState[gamepad][button] == 0))
+    {
+        CORE.Input.Gamepad.lastButtonPressed = button;
+    }
+}
+
 // Register all input events
 void PollInputEvents(void)
 {
@@ -444,10 +471,84 @@ void PollInputEvents(void)
     {
         CORE.Window.shouldClose = true;
     }
+
+    CORE.Input.Gamepad.lastButtonPressed = GAMEPAD_BUTTON_UNKNOWN;
+
+    u32 connected = PAD_ScanPads();
+    double now = GetTime();
+
+    int maxPads = (MAX_GAMEPADS < 4) ? MAX_GAMEPADS : 4;
+
+    for (int i = 0; i < maxPads; i++)
+    {
+        for (int b = 0; b < MAX_GAMEPAD_BUTTONS; b++)
+        {
+            CORE.Input.Gamepad.previousButtonState[i][b] =
+                CORE.Input.Gamepad.currentButtonState[i][b];
+            CORE.Input.Gamepad.currentButtonState[i][b] = 0;
+        }
+
+        // Apagar vibración si se cumplió la duración
+        if ((platform.rumbleEndTime[i] > 0.0) && (now >= platform.rumbleEndTime[i]))
+        {
+            PAD_ControlMotor(i, PAD_MOTOR_STOP);
+            platform.rumbleEndTime[i] = 0.0;
+        }
+
+        bool isReady = (connected & (1u << i)) != 0;
+        CORE.Input.Gamepad.ready[i] = isReady;
+
+        if (!isReady)
+        {
+            for (int a = 0; a < 4; a++) CORE.Input.Gamepad.axisState[i][a] = 0.0f;
+            CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
+            CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
+            continue;
+        }
+
+        if (CORE.Input.Gamepad.name[i][0] == '\0')
+        {
+            snprintf(CORE.Input.Gamepad.name[i], sizeof(CORE.Input.Gamepad.name[i]),
+                     "GameCube Controller %d", i + 1);
+        }
+        CORE.Input.Gamepad.axisCount[i] = 6;
+
+        u16 held = PAD_ButtonsHeld(i);
+
+        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_UP, (held & PAD_BUTTON_UP) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_RIGHT, (held & PAD_BUTTON_RIGHT) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_DOWN, (held & PAD_BUTTON_DOWN) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_LEFT, (held & PAD_BUTTON_LEFT) != 0);
+
+        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, (held & PAD_BUTTON_A) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, (held & PAD_BUTTON_B) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_LEFT, (held & PAD_BUTTON_X) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_UP, (held & PAD_BUTTON_Y) != 0);
+
+        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_TRIGGER_2, (held & PAD_TRIGGER_L) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_TRIGGER_2, (held & PAD_TRIGGER_R) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_TRIGGER_1, (held & PAD_TRIGGER_Z) != 0);
+        UpdatePadButton(i, GAMEPAD_BUTTON_MIDDLE_RIGHT, (held & PAD_BUTTON_START) != 0);
+
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_X] = NormalizePadStick(PAD_StickX(i));
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_Y] = -NormalizePadStick(PAD_StickY(i));
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_X] = NormalizePadStick(PAD_SubStickX(i));
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_Y] =
+            -NormalizePadStick(PAD_SubStickY(i));
+
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] =
+            ((float)PAD_TriggerL(i) / 127.5f) - 1.0f;
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] =
+            ((float)PAD_TriggerR(i) / 127.5f) - 1.0f;
+    }
+
+    if (ogcExitAction != OGC_EXIT_NONE)
+    {
+        CORE.Window.shouldClose = true;
+    }
     // TODO: Implement input
 }
 
-#if defined(HW_RVL)
 static void OnResetPressed(u32 irq, void* ctx)
 {
     (void)irq;
@@ -455,11 +556,9 @@ static void OnResetPressed(u32 irq, void* ctx)
     ogcExitAction = OGC_EXIT_RESET;
 }
 
+#if defined(HW_RVL)
 static void OnPowerPressed(void) { ogcExitAction = OGC_EXIT_POWEROFF; }
-#else
-static void OnResetPressed(void) { ogcExitAction = OGC_EXIT_RESET; }
 #endif
-
 //----------------------------------------------------------------------------------
 // Module Internal Functions Definition
 //----------------------------------------------------------------------------------
@@ -538,12 +637,22 @@ int InitPlatform(void)
 #if defined(HW_RVL)
     SYS_SetPowerCallback(OnPowerPressed);
 #endif
-    
+
 #if defined(PLATFORM_WII)
     TRACELOG(LOG_INFO, "PLATFORM: NINTENDO_WII: Initialized successfully");
 #else
     TRACELOG(LOG_INFO, "PLATFORM: NINTENDO_GAMECUBE: Initialized successfully");
 #endif
+
+    PAD_Init();
+
+    for (int i = 0; i < MAX_GAMEPADS; i++)
+    {
+        CORE.Input.Gamepad.ready[i] = false;
+        CORE.Input.Gamepad.axisCount[i] = 6;
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
+        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
+    }
     return 0;
 }
 
@@ -565,6 +674,8 @@ void ClosePlatform(void)
         SYS_ResetSystem(SYS_HOTRESET, 0, 0);
 #endif
     }
+
+    for (int i = 0; i < 4; i++) PAD_ControlMotor(i, PAD_MOTOR_STOP);
 }
 
 // EOF
