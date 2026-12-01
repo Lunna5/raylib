@@ -74,6 +74,15 @@ typedef struct
     bool initialized;       // Platform initialized flag
 } PlatformData;
 
+typedef enum
+{
+    OGC_EXIT_NONE = 0,
+    OGC_EXIT_RESET,
+    OGC_EXIT_POWEROFF
+} OgcExitAction;
+
+static volatile OgcExitAction ogcExitAction = OGC_EXIT_NONE;
+
 //----------------------------------------------------------------------------------
 // Global Variables Definition
 //----------------------------------------------------------------------------------
@@ -423,8 +432,25 @@ const char* GetKeyName(int key)
 // Register all input events
 void PollInputEvents(void)
 {
+    if (ogcExitAction != OGC_EXIT_NONE)
+    {
+        CORE.Window.shouldClose = true;
+    }
     // TODO: Implement input
 }
+
+#if defined(HW_RVL)
+static void OnResetPressed(u32 irq, void* ctx)
+{
+    (void)irq;
+    (void)ctx;
+    ogcExitAction = OGC_EXIT_RESET;
+}
+
+static void OnPowerPressed(void) { ogcExitAction = OGC_EXIT_POWEROFF; }
+#else
+static void OnResetPressed(void) { ogcExitAction = OGC_EXIT_RESET; }
+#endif
 
 //----------------------------------------------------------------------------------
 // Module Internal Functions Definition
@@ -500,6 +526,11 @@ int InitPlatform(void)
     CORE.Storage.basePath = GetWorkingDirectory();
     //----------------------------------------------------------------------------
 
+    SYS_SetResetCallback(OnResetPressed);
+#if defined(HW_RVL)
+    SYS_SetPowerCallback(OnPowerPressed);
+#endif
+
     TRACELOG(LOG_INFO, "PLATFORM: CUSTOM: Initialized successfully");
 
     return 0;
@@ -508,7 +539,21 @@ int InitPlatform(void)
 // Close platform
 void ClosePlatform(void)
 {
-    // TODO: De-initialize graphics, inputs and more
+    if (ogcExitAction == OGC_EXIT_POWEROFF)
+    {
+#if defined(HW_RVL)
+        SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+#endif
+    }
+    else if (ogcExitAction == OGC_EXIT_RESET)
+    {
+#if defined(HW_RVL)
+        // Skipped for now to return to HomebrewChannel (srry convinience)
+        // SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+#else
+        SYS_ResetSystem(SYS_HOTRESET, 0, 0);
+#endif
+    }
 }
 
 // EOF
