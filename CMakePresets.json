@@ -1,0 +1,70 @@
+{
+    "version": 3,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 22,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "wii",
+            "displayName": "Nintendo Wii (devkitPPC / GX)",
+            "description": "Cross-compile raylib for Nintendo Wii using devkitPro Wii.cmake toolchain and native GX backend",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build-wii",
+            "toolchainFile": "$env{DEVKITPRO}/cmake/Wii.cmake",
+            "cacheVariables": {
+                "PLATFORM": "Wii",
+                "BUILD_EXAMPLES": "OFF",
+                "USE_AUDIO": "OFF",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "gamecube",
+            "displayName": "Nintendo GameCube (devkitPPC / GX)",
+            "description": "Cross-compile raylib for Nintendo GameCube using devkitPro GameCube.cmake toolchain and native GX backend",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build-gc",
+            "toolchainFile": "$env{DEVKITPRO}/cmake/GameCube.cmake",
+            "cacheVariables": {
+                "PLATFORM": "GameCube",
+                "BUILD_EXAMPLES": "OFF",
+                "USE_AUDIO": "OFF",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "desktop",
+            "displayName": "Linux Desktop (OpenGL 3.3)",
+            "description": "Native desktop build of raylib",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build-desktop",
+            "cacheVariables": {
+                "PLATFORM": "Desktop",
+                "BUILD_EXAMPLES": "OFF",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "wii",
+            "displayName": "Build Nintendo Wii",
+            "configurePreset": "wii"
+        },
+        {
+            "name": "gamecube",
+            "displayName": "Build Nintendo GameCube",
+            "configurePreset": "gamecube"
+        },
+        {
+            "name": "desktop",
+            "displayName": "Build Linux Desktop",
+            "configurePreset": "desktop"
+        }
+    ]
+}

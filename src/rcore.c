@@ -262,7 +262,11 @@
 #endif
 
 #ifndef MAX_DECOMPRESSION_SIZE
+#if defined(PLATFORM_WII) || defined(PLATFORM_GAMECUBE)
+    #define MAX_DECOMPRESSION_SIZE        4         // Change maximum decompression buffer to 4MB when running on Gamecube or Wii
+#else
     #define MAX_DECOMPRESSION_SIZE        64        // Maximum size allocated for decompression in MB
+#endif
 #endif
 
 #ifndef MAX_AUTOMATION_EVENTS
@@ -508,6 +512,7 @@ const char *TextFormat(const char *text, ...); // Formatting of text with variab
     #define PLATFORM_DESKTOP_GLFW
 #endif
 
+#if !defined(RCORE_IDE_PREAMBLE_ONLY)
 // Include platform-specific submodules
 #if defined(PLATFORM_DESKTOP_GLFW)
     #include "platforms/rcore_desktop_glfw.c"
@@ -525,9 +530,12 @@ const char *TextFormat(const char *text, ...); // Formatting of text with variab
     #include "platforms/rcore_android.c"
 #elif defined(PLATFORM_MEMORY)
     #include "platforms/rcore_memory.c"
+#elif defined(PLATFORM_WII) || defined (PLATFORM_GAMECUBE)
+    #include "platforms/rcore_ogc.c"
 #else
     #pragma message ("WARNING: No [rcore] platform defined")
 #endif
+#endif // !RCORE_IDE_PREAMBLE_ONLY
 
 //----------------------------------------------------------------------------------
 // Module Functions Definition: Window and Graphics Device
@@ -1290,6 +1298,7 @@ Shader LoadShader(const char *vsFileName, const char *fsFileName)
 // Load shader from code strings and bind default locations
 Shader LoadShaderFromMemory(const char *vsCode, const char *fsCode)
 {
+#if !defined(PLATFORM_WII) && !defined(PLATFORM_GAMECUBE)
     Shader shader = { 0 };
 
     shader.id = rlLoadShaderProgram(vsCode, fsCode);
@@ -1349,6 +1358,10 @@ Shader LoadShaderFromMemory(const char *vsCode, const char *fsCode)
     }
 
     return shader;
+#else
+    TRACELOG(LOG_WARNING, "SHADER: Shader loading not supported on this platform");
+    return (Shader){ 0 };
+#endif
 }
 
 // Check if shader is valid (loaded on GPU)
@@ -1731,7 +1744,7 @@ void WaitTime(double seconds)
 
         // NOTE: Use nanosleep() on Unix platforms... usleep() it's deprecated
         while (nanosleep(&req, &req) == -1) continue;
-    #elif defined(__APPLE__)
+    #elif defined(__APPLE__) || defined(PLATFORM_WII) || defined(PLATFORM_GAMECUBE)
         usleep(sleepSeconds*1000000.0);
     #endif
 
@@ -1951,7 +1964,14 @@ void TraceLog(int logType, const char *text, ...)
     unsigned int textLength = (unsigned int)strlen(text);
     memcpy(buffer + strlen(buffer), text, (textLength < (MAX_TRACELOG_MSG_LENGTH - 12))? textLength : (MAX_TRACELOG_MSG_LENGTH - 12));
     strcat(buffer, "\n");
+#if defined(PLATFORM_WII) || defined(PLATFORM_GAMECUBE)
+    char formatted[MAX_TRACELOG_MSG_LENGTH] = { 0 };
+    vsnprintf(formatted, sizeof(formatted), buffer, args);
+    SYS_Report("%s", formatted);
+    printf("%s", formatted);
+#else
     vprintf(buffer, args);
+#endif
     fflush(stdout);
 #endif
 
@@ -2703,6 +2723,11 @@ const char *GetWorkingDirectory(void)
     memset(currentDir, 0, MAX_FILEPATH_LENGTH);
 
     char *path = GETCWD(currentDir, MAX_FILEPATH_LENGTH);
+    if (path == NULL)
+    {
+        currentDir[0] = '/';
+        path = currentDir;
+    }
 
     return path;
 }

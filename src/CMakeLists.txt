@@ -37,7 +37,7 @@ set(raylib_sources
     )
 
 # Only build raudio if it's enabled
-if (NOT DEFINED SUPPORT_MODULE_RAUDIO OR SUPPORT_MODULE_RAUDIO)
+if (USE_AUDIO AND (NOT DEFINED SUPPORT_MODULE_RAUDIO OR SUPPORT_MODULE_RAUDIO))
     list(APPEND raylib_sources raudio.c)
 endif()
 
@@ -56,8 +56,8 @@ endif ()
 # Produces a variable LIBS_PRIVATE that will be used later
 include(LibraryConfigurations)
 
-if (DEFINED SUPPORT_MODULE_RAUDIO AND NOT SUPPORT_MODULE_RAUDIO)
-    MESSAGE(STATUS "Audio Backend: None (-DCUSTOMIZE_BUILD=ON -DSUPPORT_MODULE_RAUDIO=OFF)")
+if (NOT USE_AUDIO OR (DEFINED SUPPORT_MODULE_RAUDIO AND NOT SUPPORT_MODULE_RAUDIO))
+    MESSAGE(STATUS "Audio Backend: None")
 else ()
     MESSAGE(STATUS "Audio Backend: miniaudio")
 endif ()

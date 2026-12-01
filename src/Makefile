@@ -36,6 +36,10 @@
 #         - Android (ARM, ARM64)
 #     > PLATFORM_MEMORY
 #         - Memory framebuffer output, using software renderer, no OS required
+#     > PLATFORM_WII (devkitPPC / libogc):
+#         - Nintendo Wii (Broadway PowerPC, native GX)
+#     > PLATFORM_GAMECUBE (devkitPPC / libogc):
+#         - Nintendo GameCube (Gekko PowerPC, native GX)
 #
 #   Many thanks to Milan Nikolic (@gen2brain) for implementing Android platform pipeline
 #   Many thanks to Emanuele Petriglia for his contribution on GNU/Linux pipeline
@@ -106,7 +110,11 @@ RAYLIB_CONFIG_FLAGS  ?= NONE
 
 # Include raylib modules on compilation
 # NOTE: Some programs like tools could not require those modules
-RAYLIB_MODULE_AUDIO  ?= TRUE
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
+    RAYLIB_MODULE_AUDIO  ?= FALSE
+else
+    RAYLIB_MODULE_AUDIO  ?= TRUE
+endif
 RAYLIB_MODULE_MODELS ?= TRUE
 RAYLIB_MODULE_RAYGUI ?= FALSE
 
@@ -182,6 +190,11 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_DRM)
     ifeq ($(UNAMEOS),Linux)
         PLATFORM_OS = LINUX
     endif
+endif
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
+    PLATFORM_OS = OGC
+    DEVKITPRO  ?= /opt/devkitpro
+    DEVKITPPC  ?= $(DEVKITPRO)/devkitPPC
 endif
 
 ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WEB PLATFORM_WEB_RGFW))
@@ -295,6 +308,10 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_MEMORY)
     # By default use OpenGL Software
     GRAPHICS = GRAPHICS_API_OPENGL_SOFTWARE
 endif
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
+    # Native GX hardware backend on GameCube and Wii
+    GRAPHICS = GRAPHICS_API_GX
+endif
 
 # Define default C compiler and archiver to pack library: CC, AR
 #------------------------------------------------------------------------------------------------
@@ -358,6 +375,10 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_ANDROID)
     # NOTE: Since Android NDK r22 onwards, llvm-ar should be used
     AR = $(ANDROID_TOOLCHAIN)/bin/llvm-ar
 endif
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
+    CC = $(DEVKITPPC)/bin/powerpc-eabi-gcc
+    AR = $(DEVKITPPC)/bin/powerpc-eabi-ar
+endif
 
 # NOTE: Native Linux links against glibc, on glibc >= 2.38, _GNU_SOURCE redirects
 # sscanf(), strtol()... to __isoc23_*(), so the library fails to link with older glibc
@@ -389,7 +410,7 @@ ifneq ($(RAYLIB_CONFIG_FLAGS), NONE)
     CFLAGS += -DEXTERNAL_CONFIG_FLAGS $(RAYLIB_CONFIG_FLAGS)
 endif
 
-ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WEB PLATFORM_WEB_RGFW))
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WEB PLATFORM_WEB_RGFW PLATFORM_WII PLATFORM_GAMECUBE))
     CFLAGS += -std=gnu99
 else
     CFLAGS += -std=c99
@@ -418,6 +439,9 @@ ifeq ($(RAYLIB_BUILD_MODE),RELEASE)
         CFLAGS += -Os
     endif
     ifeq ($(TARGET_PLATFORM),PLATFORM_ANDROID)
+        CFLAGS += -O2
+    endif
+    ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
         CFLAGS += -O2
     endif
 endif
@@ -463,6 +487,18 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_ANDROID)
     CFLAGS += -D__ANDROID__ -DPLATFORM_ANDROID
     # NOTE: API level is already implicit on compiler call, no need for redefinition
     #-D__ANDROID_API__=$(ANDROID_API_VERSION)
+endif
+ifeq ($(TARGET_PLATFORM),PLATFORM_WII)
+    CFLAGS += -DGEKKO -DHW_RVL -mrvl -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections
+    ifeq ($(RAYLIB_MODULE_AUDIO),FALSE)
+        CFLAGS += -DSUPPORT_MODULE_RAUDIO=0
+    endif
+endif
+ifeq ($(TARGET_PLATFORM),PLATFORM_GAMECUBE)
+    CFLAGS += -DGEKKO -DHW_DOL -mogc -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections
+    ifeq ($(RAYLIB_MODULE_AUDIO),FALSE)
+        CFLAGS += -DSUPPORT_MODULE_RAUDIO=0
+    endif
 endif
 
 # Define required compilation flags for raylib SHARED lib
@@ -588,6 +624,9 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_ANDROID)
         INCLUDE_PATHS += -I$(ANDROID_SYSROOT)/usr/include/x86_64-linux-android
     endif
 endif
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
+    INCLUDE_PATHS += -I$(DEVKITPRO)/libogc/include
+endif
 
 # Define library paths containing required libs: LDFLAGS
 # NOTE: This is only required for dynamic library generation
@@ -636,6 +675,12 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_ANDROID)
     # Wrap fopen at link time so all code (including third-party libs) goes
     # through __wrap_fopen, which handles Android APK asset loading
     LDFLAGS += -Wl,--wrap=fopen
+endif
+ifeq ($(TARGET_PLATFORM),PLATFORM_WII)
+    LDFLAGS += -L$(DEVKITPRO)/libogc/lib/wii
+endif
+ifeq ($(TARGET_PLATFORM),PLATFORM_GAMECUBE)
+    LDFLAGS += -L$(DEVKITPRO)/libogc/lib/cube
 endif
 
 # Define libraries required on linking: LDLIBS
@@ -734,6 +779,9 @@ ifeq ($(TARGET_PLATFORM),PLATFORM_DESKTOP_WIN32)
 endif
 ifeq ($(TARGET_PLATFORM),PLATFORM_ANDROID)
     LDLIBS = -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lc -lm
+endif
+ifeq ($(TARGET_PLATFORM),$(filter $(TARGET_PLATFORM),PLATFORM_WII PLATFORM_GAMECUBE))
+    LDLIBS = -logc -lm
 endif
 
 # Define source code object files required
@@ -851,7 +899,7 @@ endif
 # Compile all modules with their prerequisites
 
 # Prerequisites of core module
-rcore.o : platforms/*.c
+rcore.o : platforms/*.c external/rlgx.h
 
 # Compile core module
 rcore.o : rcore.c raylib.h rlgl.h raymath.h rcamera.h rgestures.h

@@ -5,13 +5,21 @@ include(EnumOption)
 if(EMSCRIPTEN)
     # When configuring web builds with "emcmake cmake -B build -S .", set PLATFORM to Web by default
     SET(PLATFORM Web CACHE STRING "Platform to build for.")
+elseif(NINTENDO_WII)
+    SET(PLATFORM Wii CACHE STRING "Platform to build for.")
+elseif(NINTENDO_GAMECUBE)
+    SET(PLATFORM GameCube CACHE STRING "Platform to build for.")
 endif()
-enum_option(PLATFORM "Desktop;Win32;Web;WebRGFW;Android;Raspberry Pi;DRM;SDL;RGFW;Memory" "Platform to build for.")
+enum_option(PLATFORM "Desktop;Win32;Web;WebRGFW;Android;Raspberry Pi;DRM;SDL;RGFW;Memory;Wii;GameCube" "Platform to build for.")
 
-enum_option(OPENGL_VERSION "OFF;4.3;3.3;2.1;1.1;ES 2.0;ES 3.0;Software" "Force a specific OpenGL Version?")
+enum_option(OPENGL_VERSION "OFF;4.3;3.3;2.1;1.1;ES 2.0;ES 3.0;Software;GX" "Force a specific OpenGL Version?")
 
 # Configuration options
-option(BUILD_EXAMPLES "Build the examples." ${PROJECT_IS_TOP_LEVEL})
+if("${PLATFORM}" STREQUAL "Wii" OR "${PLATFORM}" STREQUAL "GameCube")
+    option(BUILD_EXAMPLES "Build the examples." OFF)
+else()
+    option(BUILD_EXAMPLES "Build the examples." ${PROJECT_IS_TOP_LEVEL})
+endif()
 option(CUSTOMIZE_BUILD "Show options for customizing your Raylib library build." OFF)
 option(ENABLE_ASAN "Enable AddressSanitizer (ASAN) for debugging (degrades performance)" OFF)
 option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (UBSan) for debugging" OFF)
@@ -20,7 +28,11 @@ option(ENABLE_MSAN "Enable MemorySanitizer (MSan) for debugging (not recommended
 # Shared library is always PIC. Static library should be PIC too if linked into a shared library
 option(WITH_PIC "Compile static library as position-independent code" OFF)
 option(BUILD_SHARED_LIBS "Build raylib as a shared library" OFF)
-cmake_dependent_option(USE_AUDIO "Build raylib with audio module" ON CUSTOMIZE_BUILD ON)
+if("${PLATFORM}" STREQUAL "Wii" OR "${PLATFORM}" STREQUAL "GameCube")
+    cmake_dependent_option(USE_AUDIO "Build raylib with audio module" OFF CUSTOMIZE_BUILD OFF)
+else()
+    cmake_dependent_option(USE_AUDIO "Build raylib with audio module" ON CUSTOMIZE_BUILD ON)
+endif()
 
 enum_option(USE_EXTERNAL_GLFW "OFF;IF_POSSIBLE;ON" "Link raylib against system GLFW instead of embedded one")
 

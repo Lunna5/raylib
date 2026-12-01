@@ -154,7 +154,8 @@
     !defined(GRAPHICS_API_OPENGL_33) && \
     !defined(GRAPHICS_API_OPENGL_43) && \
     !defined(GRAPHICS_API_OPENGL_ES2) && \
-    !defined(GRAPHICS_API_OPENGL_ES3)
+    !defined(GRAPHICS_API_OPENGL_ES3) && \
+    !defined(GRAPHICS_API_GX)
         #define GRAPHICS_API_OPENGL_33
 #endif
 
@@ -212,6 +213,11 @@
         // by default heap is only 16MB!...just take care...
         #define RL_DEFAULT_BATCH_BUFFER_ELEMENTS  2048
     #endif
+    #if defined(GRAPHICS_API_GX)
+        // The same reasong as the previous one, maybe I should
+        // reduce it? idk lets try 2048
+        #define RL_DEFAULT_BATCH_BUFFER_ELEMENTS  2048
+    #endif    
 #endif
 #ifndef RL_DEFAULT_BATCH_BUFFERS
     #define RL_DEFAULT_BATCH_BUFFERS                 1      // Default number of batch buffers (multi-buffering)
@@ -393,7 +399,7 @@ typedef struct rlVertexBuffer {
 #if defined(GRAPHICS_API_OPENGL_11) || defined(GRAPHICS_API_OPENGL_33)
     unsigned int *indices;      // Vertex indices (in case vertex data comes indexed) (6 indices per quad)
 #endif
-#if defined(GRAPHICS_API_OPENGL_ES2)
+#if defined(GRAPHICS_API_OPENGL_ES2) || defined(GRAPHICS_API_GX)
     unsigned short *indices;    // Vertex indices (in case vertex data comes indexed) (6 indices per quad)
 #endif
     unsigned int vaoId;         // OpenGL Vertex Array Object id
@@ -834,6 +840,10 @@ RLAPI void rlLoadDrawQuad(void);     // Load and draw a quad
 ************************************************************************************/
 
 #if defined(RLGL_IMPLEMENTATION)
+
+#if defined(GRAPHICS_API_GX)
+    #include "external/rlgx.h"
+#else
 
 // Expose OpenGL functions from glad in raylib
 #if defined(BUILD_LIBTYPE_SHARED)
@@ -5415,5 +5425,7 @@ static Matrix rlMatrixInvert(Matrix mat)
     return result;
 }
 #endif
+
+#endif // GRAPHICS_API_GX
 
 #endif // RLGL_IMPLEMENTATION
