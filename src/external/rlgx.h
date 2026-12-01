@@ -978,7 +978,7 @@ rlRenderBatch rlLoadRenderBatch(int numBuffers, int bufferElements)
     batch.bufferCount = numBuffers;
     batch.currentBuffer = 0;
     batch.drawCounter = 1;
-    batch.currentDepth = -1.0f;
+    batch.currentDepth = -0.99f;
     RLGX.vertexCounter = 0;
 
     return batch;
@@ -1073,7 +1073,7 @@ void rlDrawRenderBatch(rlRenderBatch* batch)
 
     // Clean up batch for next usage
     RLGX.vertexCounter = 0;
-    batch->currentDepth = -1.0f;
+    batch->currentDepth = -0.99f;
     for (int i = 0; i < RL_DEFAULT_BATCH_DRAWCALLS; i++)
     {
         batch->draws[i].mode = RL_QUADS;
