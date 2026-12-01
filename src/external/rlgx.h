@@ -12,6 +12,7 @@
 #ifndef RLGX_H
 #define RLGX_H
 
+#include "raylib.h"
 #ifndef RLGL_H
 #ifdef RLGL_IMPLEMENTATION
 #define RLGX_RESTORE_RLGL_IMPLEMENTATION
@@ -42,6 +43,56 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef PI
+#define PI 3.14159265358979323846f
+#endif
+
+#ifndef DEG2RAD
+#define DEG2RAD (PI / 180.0f)
+#endif
+
+typedef struct RlgxState
+{
+    // Matrix state
+    int currentMatrixMode;
+    Matrix* currentMatrix;
+    Matrix modelview;
+    Matrix projection;
+    Matrix transform;
+    bool transformRequired;
+    Matrix stack[RL_MAX_MATRIX_STACK_SIZE];
+    int stackCounter;
+    int mvStackCounter;
+
+    // Vertex buffer state
+    rlRenderBatch* currentBatch;
+    rlRenderBatch defaultBatch;
+    int vertexCounter;
+    float textcordx, textcordy;
+    float normalx, normaly, normalz;
+    unsigned char colorr, colorg, colorb, colora;
+    unsigned int currentTextureId;
+    unsigned int defaultTextureId;
+
+    // Dimensions and culling planes
+    int fbWidth;
+    int fbHeight;
+    float cullNear;
+    float cullFar;
+
+    // Rasterizer state
+    bool depthTest;
+    bool depthMask;
+    bool cullEnabled;
+    int cullMode;
+    int blendMode;
+    bool blendEnabled;
+    bool scissorEnabled;  // yuri
+    int scissorX, scissorY, scissorW, scissorH;
+} RlgxState;
+
+static RlgxState RLGX = {0};
+
 static int rlgxDefaultShaderLocs[RL_MAX_SHADER_LOCATIONS] = {0};
 
 // Now the GPU + CPU can work in parallel, so we can start drawing the next frame while the previous
@@ -51,78 +102,309 @@ static int rlgxDefaultShaderLocs[RL_MAX_SHADER_LOCATIONS] = {0};
 static void* rlgxFifoBuffer = NULL;
 static GXColor rlgxClearColor = {0, 0, 0, 255};
 
+static Matrix rlgxMatrixIdentity(void)
+{
+    return (Matrix){1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                    0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+}
+
+static Matrix rlgxMatrixMultiply(Matrix a, Matrix b)
+{
+    Matrix r = {0};
+    r.m0 = a.m0 * b.m0 + a.m4 * b.m1 + a.m8 * b.m2 + a.m12 * b.m3;
+    r.m4 = a.m0 * b.m4 + a.m4 * b.m5 + a.m8 * b.m6 + a.m12 * b.m7;
+    r.m8 = a.m0 * b.m8 + a.m4 * b.m9 + a.m8 * b.m10 + a.m12 * b.m11;
+    r.m12 = a.m0 * b.m12 + a.m4 * b.m13 + a.m8 * b.m14 + a.m12 * b.m15;
+    r.m1 = a.m1 * b.m0 + a.m5 * b.m1 + a.m9 * b.m2 + a.m13 * b.m3;
+    r.m5 = a.m1 * b.m4 + a.m5 * b.m5 + a.m9 * b.m6 + a.m13 * b.m7;
+    r.m9 = a.m1 * b.m8 + a.m5 * b.m9 + a.m9 * b.m10 + a.m13 * b.m11;
+    r.m13 = a.m1 * b.m12 + a.m5 * b.m13 + a.m9 * b.m14 + a.m13 * b.m15;
+    r.m2 = a.m2 * b.m0 + a.m6 * b.m1 + a.m10 * b.m2 + a.m14 * b.m3;
+    r.m6 = a.m2 * b.m4 + a.m6 * b.m5 + a.m10 * b.m6 + a.m14 * b.m7;
+    r.m10 = a.m2 * b.m8 + a.m6 * b.m9 + a.m10 * b.m10 + a.m14 * b.m11;
+    r.m14 = a.m2 * b.m12 + a.m6 * b.m13 + a.m10 * b.m14 + a.m14 * b.m15;
+    r.m3 = a.m3 * b.m0 + a.m7 * b.m1 + a.m11 * b.m2 + a.m15 * b.m3;
+    r.m7 = a.m3 * b.m4 + a.m7 * b.m5 + a.m11 * b.m6 + a.m15 * b.m7;
+    r.m11 = a.m3 * b.m8 + a.m7 * b.m9 + a.m11 * b.m10 + a.m15 * b.m11;
+    r.m15 = a.m3 * b.m12 + a.m7 * b.m13 + a.m11 * b.m14 + a.m15 * b.m15;
+
+    return r;
+}
+
+static void rlgxApplyMatrices(void)
+{
+    Mtx44 gxProj;
+    Matrix p = RLGX.projection;
+
+    // Convert OpenGL z projection matrix [-1, 1] to GX format [-1, 0]
+    gxProj[0][0] = p.m0;
+    gxProj[0][1] = p.m4;
+    gxProj[0][2] = p.m8;
+    gxProj[0][3] = p.m12;
+    gxProj[1][0] = p.m1;
+    gxProj[1][1] = p.m5;
+    gxProj[1][2] = p.m9;
+    gxProj[1][3] = p.m13;
+    gxProj[2][0] = 0.5f * (p.m2 - p.m3);
+    gxProj[2][1] = 0.5f * (p.m6 - p.m7);
+    gxProj[2][2] = 0.5f * (p.m10 - p.m11);
+    gxProj[2][3] = 0.5f * (p.m14 - p.m15);
+    gxProj[3][0] = p.m3;
+    gxProj[3][1] = p.m7;
+    gxProj[3][2] = p.m11;
+    gxProj[3][3] = p.m15;
+    u8 projType = (fabsf(p.m11) > 0.0001f) ? GX_PERSPECTIVE : GX_ORTHOGRAPHIC;
+    GX_LoadProjectionMtx(gxProj, projType);
+
+    Mtx gxMv;
+    Matrix mv = RLGX.modelview;
+    gxMv[0][0] = mv.m0;
+    gxMv[0][1] = mv.m4;
+    gxMv[0][2] = mv.m8;
+    gxMv[0][3] = mv.m12;
+    gxMv[1][0] = mv.m1;
+    gxMv[1][1] = mv.m5;
+    gxMv[1][2] = mv.m9;
+    gxMv[1][3] = mv.m13;
+    gxMv[2][0] = mv.m2;
+    gxMv[2][1] = mv.m6;
+    gxMv[2][2] = mv.m10;
+    gxMv[2][3] = mv.m14;
+    GX_LoadPosMtxImm(gxMv, GX_PNMTX0);
+    GX_SetCurrentMtx(GX_PNMTX0);
+}
+
+static void rlgxSyncZMode(void)
+{
+    GX_SetZMode(RLGX.depthTest ? GX_TRUE : GX_FALSE, GX_LEQUAL,
+                RLGX.depthMask ? GX_TRUE : GX_FALSE);
+}
+
+static void rlgxSyncCullMode(void)
+{
+    if (!RLGX.cullEnabled)
+    {
+        GX_SetCullMode(GX_CULL_NONE);
+        return;
+    }
+
+    GX_SetCullMode(RLGX.cullMode == RL_CULL_FACE_FRONT ? GX_CULL_FRONT : GX_CULL_BACK);
+}
+
+static void rlgxSyncBlendMode(void)
+{
+    if (!RLGX.blendEnabled)
+    {
+        GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+        return;
+    }
+
+    switch (RLGX.blendMode)
+    {
+        case RL_BLEND_ADDITIVE:
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
+            break;
+        case RL_BLEND_MULTIPLIED:
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_DSTCLR, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+            break;
+        case RL_BLEND_ADD_COLORS:
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_ONE, GX_BL_ONE, GX_LO_CLEAR);
+            break;
+        case RL_BLEND_SUBTRACT_COLORS:
+            GX_SetBlendMode(GX_BM_SUBTRACT, GX_BL_ONE, GX_BL_ONE, GX_LO_CLEAR);
+            break;
+        case RL_BLEND_ALPHA_PREMULTIPLY:
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_ONE, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+            break;
+        case RL_BLEND_ALPHA:
+        default:
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+            break;
+    }
+}
+
 //------------------------------------------------------------------------------------
 // Functions Definition - Matrix operations
 //------------------------------------------------------------------------------------
-void rlMatrixMode(int mode) { (void)mode; }
+void rlMatrixMode(int mode)
+{
+    if (mode == RL_PROJECTION)
+    {
+        RLGX.currentMatrix = &RLGX.projection;
+    }
+    else if (mode == RL_MODELVIEW)
+    {
+        RLGX.currentMatrix = (RLGX.mvStackCounter > 0) ? &RLGX.transform : &RLGX.modelview;
+    }
 
-void rlPushMatrix(void) {}
+    RLGX.currentMatrixMode = mode;
+}
 
-void rlPopMatrix(void) {}
+void rlPushMatrix(void)
+{
+    if (RLGX.stackCounter >= RL_MAX_MATRIX_STACK_SIZE)
+    {
+        TraceLog(LOG_ERROR, "rlPushMatrix() failed: matrix stack overflow");
+        return;
+    }
 
-void rlLoadIdentity(void) {}
+    if (RLGX.currentMatrixMode == RL_MODELVIEW)
+    {
+        if (RLGX.mvStackCounter == 0)
+        {
+            RLGX.transform = rlgxMatrixIdentity();
+            RLGX.transformRequired = true;
+            RLGX.currentMatrix = &RLGX.transform;
+        }
+
+        RLGX.mvStackCounter++;
+    }
+
+    RLGX.stack[RLGX.stackCounter] = *RLGX.currentMatrix;
+    RLGX.stackCounter++;
+}
+
+void rlPopMatrix(void)
+{
+    if (RLGX.stackCounter > 0)
+    {
+        *RLGX.currentMatrix = RLGX.stack[RLGX.stackCounter - 1];
+        RLGX.stackCounter--;
+    }
+
+    if (RLGX.currentMatrixMode == RL_MODELVIEW && RLGX.mvStackCounter > 0)
+    {
+        RLGX.mvStackCounter--;
+        if (RLGX.mvStackCounter == 0)
+        {
+            RLGX.currentMatrix = &RLGX.modelview;
+            RLGX.transformRequired = false;
+            RLGX.transform = rlgxMatrixIdentity();
+        }
+    }
+}
+
+void rlLoadIdentity(void)
+{
+    if (RLGX.currentMatrix != NULL)
+    {
+        *RLGX.currentMatrix = rlgxMatrixIdentity();
+    }
+}
 
 void rlTranslatef(float x, float y, float z)
 {
-    (void)x;
-    (void)y;
-    (void)z;
+    Matrix t = rlgxMatrixIdentity();
+    t.m12 = x;
+    t.m13 = y;
+    t.m14 = z;
+    *RLGX.currentMatrix = rlgxMatrixMultiply(*RLGX.currentMatrix, t);
 }
 
 void rlRotatef(float angle, float x, float y, float z)
 {
-    (void)angle;
-    (void)x;
-    (void)y;
-    (void)z;
+    Matrix rot = rlgxMatrixIdentity();
+    float lensq = x * x + y * y + z * z;
+
+    if (lensq != 1.0f && lensq != 0.0f)
+    {
+        float invlen = 1.0f / sqrtf(lensq);
+        x *= invlen;
+        y *= invlen;
+        z *= invlen;
+    }
+
+    float rad = DEG2RAD * angle;
+    float s = sinf(rad);
+    float c = cosf(rad);
+    float t = 1.0f - c;
+
+    rot.m0 = x * x * t + c;
+    rot.m4 = x * y * t - z * s;
+    rot.m8 = x * z * t + y * s;
+    rot.m1 = y * x * t + z * s;
+    rot.m5 = y * y * t + c;
+    rot.m9 = y * z * t - x * s;
+    rot.m2 = z * x * t - y * s;
+    rot.m6 = z * y * t + x * s;
+    rot.m10 = z * z * t + c;
+
+    *RLGX.currentMatrix = rlgxMatrixMultiply(*RLGX.currentMatrix, rot);
 }
 
 void rlScalef(float x, float y, float z)
 {
-    (void)x;
-    (void)y;
-    (void)z;
+    Matrix s = rlgxMatrixIdentity();
+
+    s.m0 = x;
+    s.m5 = y;
+    s.m10 = z;
+
+    *RLGX.currentMatrix = rlgxMatrixMultiply(*RLGX.currentMatrix, s);
 }
 
-void rlMultMatrixf(const float* matf) { (void)matf; }
+void rlMultMatrixf(const float* matf)
+{
+    Matrix m = {matf[0], matf[4], matf[8],  matf[12], matf[1], matf[5], matf[9],  matf[13],
+                matf[2], matf[6], matf[10], matf[14], matf[3], matf[7], matf[11], matf[15]};
+
+    *RLGX.currentMatrix = rlgxMatrixMultiply(*RLGX.currentMatrix, m);
+}
 
 void rlFrustum(float left, float right, float bottom, float top, float znear, float zfar)
 {
-    (void)left;
-    (void)right;
-    (void)bottom;
-    (void)top;
-    (void)znear;
-    (void)zfar;
+    Matrix frustum = {0};
+
+    float rl = right - left;
+    float tb = top - bottom;
+    float fn = zfar - znear;
+
+    frustum.m0 = (znear * 2.0f) / rl;
+    frustum.m5 = (znear * 2.0f) / tb;
+    frustum.m8 = (right + left) / rl;
+    frustum.m9 = (top + bottom) / tb;
+    frustum.m10 = -(zfar + znear) / fn;
+    frustum.m11 = -1.0f;
+    frustum.m14 = -(zfar * znear * 2.0f) / fn;
+
+    *RLGX.currentMatrix = rlgxMatrixMultiply(*RLGX.currentMatrix, frustum);
 }
 
 void rlOrtho(float left, float right, float bottom, float top, float znear, float zfar)
 {
-    (void)left;
-    (void)right;
-    (void)bottom;
-    (void)top;
-    (void)znear;
-    (void)zfar;
+    Matrix o = {0};
+    float rl = right - left;
+    float tb = top - bottom;
+    float fn = zfar - znear;
+
+    o.m0 = 2.0f / rl;
+    o.m5 = 2.0f / tb;
+    o.m10 = -2.0f / fn;
+    o.m12 = -(right + left) / rl;
+    o.m13 = -(top + bottom) / tb;
+    o.m14 = -(zfar + znear) / fn;
+    o.m15 = 1.0f;
+
+    *RLGX.currentMatrix = rlgxMatrixMultiply(*RLGX.currentMatrix, o);
 }
 
 void rlViewport(int x, int y, int width, int height)
 {
-    (void)x;
-    (void)y;
-    (void)width;
-    (void)height;
+    int topY = RLGX.fbHeight - (y + height);
+    if (topY < 0) topY = 0;
+
+    GX_SetViewport((f32)x, (f32)topY, (f32)width, (f32)height, 0.0f, 1.0f);
 }
 
 void rlSetClipPlanes(float nearPlane, float farPlane)
 {
-    (void)nearPlane;
-    (void)farPlane;
+    RLGX.cullNear = nearPlane;
+    RLGX.cullFar = farPlane;
 }
 
-float rlGetCullDistanceNear(void) { return RL_CULL_DISTANCE_NEAR; }
+float rlGetCullDistanceNear(void) { return RLGX.cullNear; }
 
-float rlGetCullDistanceFar(void) { return RL_CULL_DISTANCE_FAR; }
+float rlGetCullDistanceFar(void) { return RLGX.cullFar; }
 
 //------------------------------------------------------------------------------------
 // Functions Definition - Vertex level operations
@@ -285,42 +567,98 @@ void rlBindFramebuffer(unsigned int target, unsigned int framebuffer)
 //------------------------------------------------------------------------------------
 // Functions Definition - General render state
 //------------------------------------------------------------------------------------
-void rlEnableColorBlend(void) {}
+void rlEnableColorBlend(void)
+{
+    RLGX.blendEnabled = true;
+    rlgxSyncBlendMode();
+}
 
-void rlDisableColorBlend(void) {}
+void rlDisableColorBlend(void)
+{
+    RLGX.blendEnabled = false;
+    rlgxSyncBlendMode();
+}
 
-void rlEnableDepthTest(void) {}
+void rlEnableDepthTest(void)
+{
+    RLGX.depthTest = true;
+    rlgxSyncZMode();
+}
 
-void rlDisableDepthTest(void) {}
+void rlDisableDepthTest(void)
+{
+    RLGX.depthTest = false;
+    rlgxSyncZMode();
+}
 
-void rlEnableDepthMask(void) {}
+void rlEnableDepthMask(void)
+{
+    RLGX.depthMask = true;
+    rlgxSyncZMode();
+}
 
-void rlDisableDepthMask(void) {}
+void rlDisableDepthMask(void)
+{
+    RLGX.depthMask = false;
+    rlgxSyncZMode();
+}
 
-void rlEnableBackfaceCulling(void) {}
+void rlEnableBackfaceCulling(void)
+{
+    RLGX.cullEnabled = true;
+    rlgxSyncCullMode();
+}
 
-void rlDisableBackfaceCulling(void) {}
+void rlDisableBackfaceCulling(void)
+{
+    RLGX.cullEnabled = false;
+    rlgxSyncCullMode();
+}
 
 void rlColorMask(bool r, bool g, bool b, bool a)
 {
-    (void)r;
-    (void)g;
-    (void)b;
-    (void)a;
+    GX_SetColorUpdate((r || g || b) ? GX_TRUE : GX_FALSE);
+    GX_SetAlphaUpdate(a ? GX_TRUE : GX_FALSE);
 }
 
-void rlSetCullFace(int mode) { (void)mode; }
+void rlSetCullFace(int mode)
+{
+    RLGX.cullMode = mode;
+    rlgxSyncCullMode();
+}
 
-void rlEnableScissorTest(void) {}
+void rlEnableScissorTest(void)
+{
+    RLGX.scissorEnabled = true;
+    GX_SetScissor(RLGX.scissorX, RLGX.scissorY, RLGX.scissorW, RLGX.scissorH);
+}
 
-void rlDisableScissorTest(void) {}
+void rlDisableScissorTest(void)
+{
+    RLGX.scissorEnabled = false;
+    GX_SetScissor(0, 0, RLGX.fbWidth, RLGX.fbHeight);
+}
 
 void rlScissor(int x, int y, int width, int height)
 {
-    (void)x;
-    (void)y;
-    (void)width;
-    (void)height;
+    int topY = RLGX.fbHeight - (y + height);
+    if (x < 0)
+    {
+        width += x;
+        x = 0;
+    }
+    if (topY < 0)
+    {
+        height += topY;
+        topY = 0;
+    }
+    if (width < 0) width = 0;
+    if (height < 0) height = 0;
+    RLGX.scissorX = x;
+    RLGX.scissorY = topY;
+    RLGX.scissorW = width;
+    RLGX.scissorH = height;
+    if (RLGX.scissorEnabled) GX_SetScissor((u32)x, (u32)topY, (u32)width, (u32)height);
 }
 
 void rlEnablePointMode(void) {}
@@ -359,7 +697,15 @@ void rlClearScreenBuffers(void) {}
 
 void rlCheckErrors(void) {}
 
-void rlSetBlendMode(int mode) { (void)mode; }
+void rlSetBlendMode(int mode)
+{
+    if (RLGX.blendMode != mode)
+    {
+        rlDrawRenderBatchActive();
+        RLGX.blendMode = mode;
+        rlgxSyncBlendMode();
+    }
+}
 
 void rlSetBlendFactors(int glSrcFactor, int glDstFactor, int glEquation)
 {
@@ -436,8 +782,31 @@ void rlglInit(int width, int height)
     GX_SetAlphaUpdate(true);
     GX_SetCullMode(GX_CULL_NONE);
 
-    (void)width;
-    (void)height;
+    memset(&RLGX, 0, sizeof(RLGX));
+    RLGX.fbWidth = (width > 0) ? width : (int)videoMode->fbWidth;
+    RLGX.fbHeight = (height > 0) ? height : (int)videoMode->efbHeight;
+    RLGX.cullNear = RL_CULL_DISTANCE_NEAR;
+    RLGX.cullFar = RL_CULL_DISTANCE_FAR;
+
+    RLGX.modelview = rlgxMatrixIdentity();
+    RLGX.projection = rlgxMatrixIdentity();
+    RLGX.transform = rlgxMatrixIdentity();
+    RLGX.currentMatrixMode = RL_MODELVIEW;
+    RLGX.currentMatrix = &RLGX.modelview;
+
+    RLGX.colorr = 255;
+    RLGX.colorg = 255;
+    RLGX.colorb = 255;
+    RLGX.colora = 255;
+
+    RLGX.depthTest = false;
+    RLGX.depthMask = true;
+    RLGX.cullEnabled = false;
+    RLGX.cullMode = RL_CULL_FACE_BACK;
+    RLGX.blendEnabled = true;
+    RLGX.blendMode = RL_BLEND_ALPHA;
+    RLGX.scissorW = RLGX.fbWidth;
+    RLGX.scissorH = RLGX.fbHeight;
 }
 
 void rlglClose(void)
@@ -461,13 +830,13 @@ void* rlGetProcAddress(const char* procName)
 
 int rlGetVersion(void) { return 0; }
 
-void rlSetFramebufferWidth(int width) { (void)width; }
+void rlSetFramebufferWidth(int width) { RLGX.fbWidth = width; }
 
-int rlGetFramebufferWidth(void) { return 0; }
+int rlGetFramebufferWidth(void) { return RLGX.fbWidth; }
 
-void rlSetFramebufferHeight(int height) { (void)height; }
+void rlSetFramebufferHeight(int height) { RLGX.fbHeight = height; }
 
-int rlGetFramebufferHeight(void) { return 0; }
+int rlGetFramebufferHeight(void) { return RLGX.fbHeight; }
 
 unsigned int rlGetTextureIdDefault(void) { return 0; }
 
@@ -966,35 +1335,11 @@ void rlBindImageTexture(unsigned int id, unsigned int index, int format, bool re
 //------------------------------------------------------------------------------------
 // Functions Definition - Matrix state management
 //------------------------------------------------------------------------------------
-Matrix rlGetMatrixModelview(void)
-{
-    Matrix mat = {0};
-    mat.m0 = 1.0f;
-    mat.m5 = 1.0f;
-    mat.m10 = 1.0f;
-    mat.m15 = 1.0f;
-    return mat;
-}
+Matrix rlGetMatrixModelview(void) { return RLGX.modelview; }
 
-Matrix rlGetMatrixProjection(void)
-{
-    Matrix mat = {0};
-    mat.m0 = 1.0f;
-    mat.m5 = 1.0f;
-    mat.m10 = 1.0f;
-    mat.m15 = 1.0f;
-    return mat;
-}
+Matrix rlGetMatrixProjection(void) { return RLGX.projection; }
 
-Matrix rlGetMatrixTransform(void)
-{
-    Matrix mat = {0};
-    mat.m0 = 1.0f;
-    mat.m5 = 1.0f;
-    mat.m10 = 1.0f;
-    mat.m15 = 1.0f;
-    return mat;
-}
+Matrix rlGetMatrixTransform(void) { return RLGX.transform; }
 
 Matrix rlGetMatrixProjectionStereo(int eye)
 {
@@ -1008,9 +1353,9 @@ Matrix rlGetMatrixViewOffsetStereo(int eye)
     return rlGetMatrixModelview();
 }
 
-void rlSetMatrixProjection(Matrix proj) { (void)proj; }
+void rlSetMatrixProjection(Matrix proj) { RLGX.projection = proj; }
 
-void rlSetMatrixModelview(Matrix view) { (void)view; }
+void rlSetMatrixModelview(Matrix view) { RLGX.modelview = view; }
 
 void rlSetMatrixProjectionStereo(Matrix right, Matrix left)
 {
