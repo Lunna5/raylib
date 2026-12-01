@@ -188,7 +188,8 @@ static void rlgxSyncCullMode(void)
         return;
     }
 
-    // GX_CULL_FRONT and GX_CULL_BACK are inverted because of the different coordinate system used by GX my bad
+    // GX_CULL_FRONT and GX_CULL_BACK are inverted because of the different coordinate system used
+    // by GX
     GX_SetCullMode(RLGX.cullMode == RL_CULL_FACE_FRONT ? GX_CULL_BACK : GX_CULL_FRONT);
 }
 
@@ -410,63 +411,155 @@ float rlGetCullDistanceFar(void) { return RLGX.cullFar; }
 //------------------------------------------------------------------------------------
 // Functions Definition - Vertex level operations
 //------------------------------------------------------------------------------------
-void rlBegin(int mode) { (void)mode; }
-
-void rlEnd(void) {}
-
-void rlVertex2i(int x, int y)
+void rlBegin(int mode)
 {
-    (void)x;
-    (void)y;
+    if (RLGX.currentBatch == NULL)
+    {
+        return;
+    }
+
+    rlDrawCall* draw = &RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1];
+
+    if (draw->mode != mode)
+    {
+        if (draw->vertexCount > 0)
+        {
+            RLGX.currentBatch->drawCounter++;
+            if (RLGX.currentBatch->drawCounter >= RL_DEFAULT_BATCH_DRAWCALLS)
+            {
+                rlDrawRenderBatch(RLGX.currentBatch);
+            }
+            draw = &RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1];
+        }
+
+        draw->mode = mode;
+        draw->vertexCount = 0;
+        draw->vertexAlignment = 0;
+        draw->textureId = RLGX.currentTextureId;
+        RLGX.currentTextureId = RLGX.defaultTextureId;
+    }
 }
 
-void rlVertex2f(float x, float y)
+void rlEnd(void)
 {
-    (void)x;
-    (void)y;
+    if (RLGX.currentBatch != NULL)
+    {
+        RLGX.currentBatch->currentDepth += (1.0f / 20000.0f);
+    }
 }
 
 void rlVertex3f(float x, float y, float z)
 {
-    (void)x;
-    (void)y;
-    (void)z;
+    if (RLGX.currentBatch == NULL)
+    {
+        return;
+    }
+
+    float tx = x;
+    float ty = y;
+    float tz = z;
+
+    if (RLGX.transformRequired)
+    {
+        Matrix m = RLGX.transform;
+        tx = m.m0 * x + m.m4 * y + m.m8 * z + m.m12;
+        ty = m.m1 * x + m.m5 * y + m.m9 * z + m.m13;
+        tz = m.m2 * x + m.m6 * y + m.m10 * z + m.m14;
+    }
+
+    rlVertexBuffer* vb = &RLGX.currentBatch->vertexBuffer[RLGX.currentBatch->currentBuffer];
+    rlDrawCall* draw = &RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1];
+
+    if (RLGX.vertexCounter > (vb->elementCount * 4 - 4))
+    {
+        if (draw->mode == RL_LINES && draw->vertexCount % 2 == 0)
+        {
+            rlCheckRenderBatchLimit(3);
+        }
+        else if (draw->mode == RL_TRIANGLES && draw->vertexCount % 3 == 0)
+        {
+            rlCheckRenderBatchLimit(4);
+        }
+        else if (draw->mode == RL_QUADS && draw->vertexCount % 4 == 0)
+        {
+            rlCheckRenderBatchLimit(5);
+        }
+
+        vb = &RLGX.currentBatch->vertexBuffer[RLGX.currentBatch->currentBuffer];
+        draw = &RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1];
+    }
+
+    int idx = RLGX.vertexCounter;
+
+    vb->vertices[3 * idx] = tx;
+    vb->vertices[3 * idx + 1] = ty;
+    vb->vertices[3 * idx + 2] = tz;
+
+    vb->texcoords[2 * idx] = RLGX.textcordx;
+    vb->texcoords[2 * idx + 1] = RLGX.textcordy;
+
+    vb->normals[3 * idx] = RLGX.normalx;
+    vb->normals[3 * idx + 1] = RLGX.normaly;
+    vb->normals[3 * idx + 2] = RLGX.normalz;
+
+    vb->colors[4 * idx] = RLGX.colorr;
+    vb->colors[4 * idx + 1] = RLGX.colorg;
+    vb->colors[4 * idx + 2] = RLGX.colorb;
+    vb->colors[4 * idx + 3] = RLGX.colora;
+
+    RLGX.vertexCounter++;
+    draw->vertexCount++;
 }
+
+void rlVertex2f(float x, float y)
+{
+    float depth = (RLGX.currentBatch != NULL) ? RLGX.currentBatch->currentDepth : 0.0f;
+    rlVertex3f(x, y, depth);
+}
+
+void rlVertex2i(int x, int y) { rlVertex2f((float)x, (float)y); }
 
 void rlTexCoord2f(float x, float y)
 {
-    (void)x;
-    (void)y;
+    RLGX.textcordx = x;
+    RLGX.textcordy = y;
 }
 
 void rlNormal3f(float x, float y, float z)
 {
-    (void)x;
-    (void)y;
-    (void)z;
+    if (RLGX.transformRequired)
+    {
+        Matrix m = RLGX.transform;
+        RLGX.normalx = m.m0 * x + m.m4 * y + m.m8 * z;
+        RLGX.normaly = m.m1 * x + m.m5 * y + m.m9 * z;
+        RLGX.normalz = m.m2 * x + m.m6 * y + m.m10 * z;
+    }
+    else
+    {
+        RLGX.normalx = x;
+        RLGX.normaly = y;
+        RLGX.normalz = z;
+    }
 }
 
 void rlColor4ub(unsigned char r, unsigned char g, unsigned char b, unsigned char a)
 {
-    (void)r;
-    (void)g;
-    (void)b;
-    (void)a;
+    RLGX.colorr = r;
+    RLGX.colorg = g;
+    RLGX.colorb = b;
+    RLGX.colora = a;
 }
 
 void rlColor3f(float x, float y, float z)
 {
-    (void)x;
-    (void)y;
-    (void)z;
+    rlColor4ub((unsigned char)(x * 255.0f), (unsigned char)(y * 255.0f),
+               (unsigned char)(z * 255.0f), 255);
 }
 
 void rlColor4f(float x, float y, float z, float w)
 {
-    (void)x;
-    (void)y;
-    (void)z;
-    (void)w;
+    rlColor4ub((unsigned char)(x * 255.0f), (unsigned char)(y * 255.0f),
+               (unsigned char)(z * 255.0f), (unsigned char)(w * 255.0f));
 }
 
 //------------------------------------------------------------------------------------
@@ -808,10 +901,17 @@ void rlglInit(int width, int height)
     RLGX.blendMode = RL_BLEND_ALPHA;
     RLGX.scissorW = RLGX.fbWidth;
     RLGX.scissorH = RLGX.fbHeight;
+
+    RLGX.defaultBatch =
+        rlLoadRenderBatch(RL_DEFAULT_BATCH_BUFFERS, RL_DEFAULT_BATCH_BUFFER_ELEMENTS);
+    RLGX.currentBatch = &RLGX.defaultBatch;
 }
 
 void rlglClose(void)
 {
+    rlUnloadRenderBatch(RLGX.defaultBatch);
+    RLGX.currentBatch = NULL;
+
     if (rlgxFifoBuffer != NULL)
     {
         GX_DrawDone();
@@ -839,7 +939,7 @@ void rlSetFramebufferHeight(int height) { RLGX.fbHeight = height; }
 
 int rlGetFramebufferHeight(void) { return RLGX.fbHeight; }
 
-unsigned int rlGetTextureIdDefault(void) { return 0; }
+unsigned int rlGetTextureIdDefault(void) { return RLGX.defaultTextureId; }
 
 unsigned int rlGetShaderIdDefault(void) { return 0; }
 
@@ -850,27 +950,206 @@ int* rlGetShaderLocsDefault(void) { return rlgxDefaultShaderLocs; }
 //------------------------------------------------------------------------------------
 rlRenderBatch rlLoadRenderBatch(int numBuffers, int bufferElements)
 {
-    (void)numBuffers;
-    (void)bufferElements;
     rlRenderBatch batch = {0};
+    batch.vertexBuffer = (rlVertexBuffer*)RL_CALLOC(numBuffers, sizeof(rlVertexBuffer));
+
+    for (int i = 0; i < numBuffers; i++)
+    {
+        batch.vertexBuffer[i].elementCount = bufferElements;
+        batch.vertexBuffer[i].vertices = (float*)RL_CALLOC(bufferElements * 3 * 4, sizeof(float));
+        batch.vertexBuffer[i].texcoords = (float*)RL_CALLOC(bufferElements * 2 * 4, sizeof(float));
+        batch.vertexBuffer[i].normals = (float*)RL_CALLOC(bufferElements * 3 * 4, sizeof(float));
+        batch.vertexBuffer[i].colors =
+            (unsigned char*)RL_CALLOC(bufferElements * 4 * 4, sizeof(unsigned char));
+        batch.vertexBuffer[i].indices =
+            NULL;  // GX does support GL_QUADS natively without an index buffer
+    }
+
+    batch.draws = (rlDrawCall*)RL_CALLOC(RL_DEFAULT_BATCH_DRAWCALLS, sizeof(rlDrawCall));
+
+    for (int i = 0; i < RL_DEFAULT_BATCH_DRAWCALLS; i++)
+    {
+        batch.draws[i].mode = RL_QUADS;
+        batch.draws[i].vertexCount = 0;
+        batch.draws[i].vertexAlignment = 0;
+        batch.draws[i].textureId = RLGX.defaultTextureId;
+    }
+
+    batch.bufferCount = numBuffers;
+    batch.currentBuffer = 0;
+    batch.drawCounter = 1;
+    batch.currentDepth = -1.0f;
+    RLGX.vertexCounter = 0;
+
     return batch;
 }
 
-void rlUnloadRenderBatch(rlRenderBatch batch) { (void)batch; }
+void rlUnloadRenderBatch(rlRenderBatch batch)
+{
+    if (batch.vertexBuffer != NULL)
+    {
+        for (int i = 0; i < batch.bufferCount; i++)
+        {
+            RL_FREE(batch.vertexBuffer[i].vertices);
+            RL_FREE(batch.vertexBuffer[i].texcoords);
+            RL_FREE(batch.vertexBuffer[i].normals);
+            RL_FREE(batch.vertexBuffer[i].colors);
+        }
+        RL_FREE(batch.vertexBuffer);
+    }
 
-void rlDrawRenderBatch(rlRenderBatch* batch) { (void)batch; }
+    if (batch.draws != NULL)
+    {
+        RL_FREE(batch.draws);
+    }
+}
 
-void rlSetRenderBatchActive(rlRenderBatch* batch) { (void)batch; }
+void rlDrawRenderBatch(rlRenderBatch* batch)
+{
+    if (batch == NULL || batch->draws == NULL)
+    {
+        return;
+    }
 
-void rlDrawRenderBatchActive(void) {}
+    if (RLGX.vertexCounter > 0)
+    {
+        rlgxApplyMatrices();
+        rlgxSyncZMode();
+        rlgxSyncBlendMode();
+        rlgxSyncCullMode();
+
+        GX_ClearVtxDesc();
+        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+
+        // TODO: textures
+        GX_SetNumTexGens(0);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+
+        rlVertexBuffer* vb = &batch->vertexBuffer[batch->currentBuffer];
+        int vertexOffset = 0;
+
+        for (int i = 0; i < batch->drawCounter; i++)
+        {
+            int rawCount = batch->draws[i].vertexCount;
+            int count = rawCount;
+            u8 gxPrim = GX_QUADS;
+
+            if (batch->draws[i].mode == RL_LINES)
+            {
+                gxPrim = GX_LINES;
+                count -= (count % 2);
+            }
+            else if (batch->draws[i].mode == RL_TRIANGLES)
+            {
+                gxPrim = GX_TRIANGLES;
+                count -= (count % 3);
+            }
+            else
+            {
+                gxPrim = GX_QUADS;
+                count -= (count % 4);
+            }
+
+            if (count > 0)
+            {
+                GX_Begin(gxPrim, GX_VTXFMT0, (u16)count);
+                for (int v = 0; v < count; v++)
+                {
+                    int idx = vertexOffset + v;
+                    GX_Position3f32(vb->vertices[3 * idx], vb->vertices[3 * idx + 1],
+                                    vb->vertices[3 * idx + 2]);
+                    GX_Color4u8(vb->colors[4 * idx], vb->colors[4 * idx + 1],
+                                vb->colors[4 * idx + 2], vb->colors[4 * idx + 3]);
+                }
+                GX_End();
+            }
+
+            vertexOffset += rawCount + batch->draws[i].vertexAlignment;
+        }
+    }
+
+    // Clean up batch for next usage
+    RLGX.vertexCounter = 0;
+    batch->currentDepth = -1.0f;
+    for (int i = 0; i < RL_DEFAULT_BATCH_DRAWCALLS; i++)
+    {
+        batch->draws[i].mode = RL_QUADS;
+        batch->draws[i].vertexCount = 0;
+        batch->draws[i].vertexAlignment = 0;
+        batch->draws[i].textureId = RLGX.defaultTextureId;
+    }
+    batch->drawCounter = 1;
+    batch->currentBuffer = (batch->currentBuffer + 1) % batch->bufferCount;
+}
+
+void rlSetRenderBatchActive(rlRenderBatch* batch)
+{
+    rlDrawRenderBatch(RLGX.currentBatch);
+    RLGX.currentBatch = (batch != NULL) ? batch : &RLGX.defaultBatch;
+}
+
+void rlDrawRenderBatchActive(void) { rlDrawRenderBatch(RLGX.currentBatch); }
 
 bool rlCheckRenderBatchLimit(int vCount)
 {
-    (void)vCount;
+    if (RLGX.currentBatch == NULL)
+    {
+        return false;
+    }
+
+    int maxVerts =
+        RLGX.currentBatch->vertexBuffer[RLGX.currentBatch->currentBuffer].elementCount * 4;
+
+    if ((RLGX.vertexCounter + vCount) >= maxVerts)
+    {
+        int currentMode = RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1].mode;
+        unsigned int currentTex =
+            RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1].textureId;
+        rlDrawRenderBatch(RLGX.currentBatch);
+        RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1].mode = currentMode;
+        RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1].textureId = currentTex;
+        return true;
+    }
     return false;
 }
 
-void rlSetTexture(unsigned int id) { (void)id; }
+void rlSetTexture(unsigned int id)
+{
+    if (RLGX.currentBatch == NULL)
+    {
+        return;
+    }
+
+    if (id == 0)
+    {
+        RLGX.currentTextureId = RLGX.defaultTextureId;
+        return;
+    }
+
+    RLGX.currentTextureId = id;
+    rlDrawCall* draw = &RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1];
+
+    if (draw->textureId != id)
+    {
+        if (draw->vertexCount > 0)
+        {
+            int prevMode = draw->mode;
+            RLGX.currentBatch->drawCounter++;
+            if (RLGX.currentBatch->drawCounter >= RL_DEFAULT_BATCH_DRAWCALLS)
+            {
+                rlDrawRenderBatch(RLGX.currentBatch);
+            }
+            draw = &RLGX.currentBatch->draws[RLGX.currentBatch->drawCounter - 1];
+            draw->mode = prevMode;
+        }
+        draw->textureId = id;
+        draw->vertexCount = 0;
+        draw->vertexAlignment = 0;
+    }
+}
 
 //------------------------------------------------------------------------------------
 // Functions Definition - Vertex buffers management
