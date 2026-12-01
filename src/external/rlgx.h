@@ -188,7 +188,8 @@ static void rlgxSyncCullMode(void)
         return;
     }
 
-    GX_SetCullMode(RLGX.cullMode == RL_CULL_FACE_FRONT ? GX_CULL_FRONT : GX_CULL_BACK);
+    // GX_CULL_FRONT and GX_CULL_BACK are inverted because of the different coordinate system used by GX my bad
+    GX_SetCullMode(RLGX.cullMode == RL_CULL_FACE_FRONT ? GX_CULL_BACK : GX_CULL_FRONT);
 }
 
 static void rlgxSyncBlendMode(void)
