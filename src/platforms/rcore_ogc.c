@@ -64,8 +64,10 @@
 #include <ogc/lwp_watchdog.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+
+#if defined(HW_RVL)
+#include <wiiuse/wpad.h>
+#endif
 
 #include "config.h"
 #include "raylib.h"
@@ -542,6 +544,35 @@ void PollInputEvents(void)
             ((float)PAD_TriggerR(i) / 127.5f) - 1.0f;
     }
 
+#if defined(HW_RVL)
+    CORE.Input.Mouse.previousPosition = CORE.Input.Mouse.currentPosition;
+    for (int i = 0; i < MAX_MOUSE_BUTTONS; i++)
+    {
+        CORE.Input.Mouse.previousButtonState[i] = CORE.Input.Mouse.currentButtonState[i];
+    }
+
+    WPAD_ScanPads();
+
+    ir_t ir;
+    WPAD_IR(WPAD_CHAN_0, &ir);
+
+    if (ir.valid)
+    {
+        CORE.Input.Mouse.currentPosition.x = ir.x;
+        CORE.Input.Mouse.currentPosition.y = ir.y;
+        CORE.Input.Mouse.cursorOnScreen = true;
+    }
+    else
+    {
+        CORE.Input.Mouse.cursorOnScreen = false;
+    }
+
+    u32 held = WPAD_ButtonsHeld(WPAD_CHAN_0);
+    CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_LEFT]   = (held & WPAD_BUTTON_A) ? 1 : 0;
+    CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_RIGHT]  = (held & WPAD_BUTTON_B) ? 1 : 0;
+    CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_MIDDLE] = (held & WPAD_BUTTON_1) ? 1 : 0;
+#endif
+
     if (ogcExitAction != OGC_EXIT_NONE)
     {
         CORE.Window.shouldClose = true;
@@ -653,6 +684,13 @@ int InitPlatform(void)
         CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
         CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
     }
+
+#if defined(HW_RVL)
+    WPAD_Init();
+    WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
+    WPAD_SetVRes(WPAD_CHAN_0, CORE.Window.screen.width, CORE.Window.screen.height);
+#endif
+
     return 0;
 }
 

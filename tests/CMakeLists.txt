@@ -44,6 +44,10 @@ function(raylib_add_test test_src)
         target_link_options(${test_name} PRIVATE ${OGC_MACHINE_FLAG} -Wl,--gc-sections)
         target_link_libraries(${test_name} PRIVATE raylib ogc m)
 
+        if ("${PLATFORM}" STREQUAL "Wii")
+            target_link_libraries(${test_name} PRIVATE wiiuse bte)
+        endif ()
+
         set(local_dol "${CMAKE_CURRENT_BINARY_DIR}/${test_name}.dol")
         set(dist_dol  "${OGC_DOL_OUT_DIR}/${test_name}_${OGC_TAG}.dol")
 
