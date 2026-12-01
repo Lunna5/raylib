@@ -12,6 +12,10 @@
 #ifndef RLGX_H
 #define RLGX_H
 
+#ifndef RLGX_MAX_TEXTURES
+#define RLGX_MAX_TEXTURES 512
+#endif
+
 #include "raylib.h"
 #ifndef RLGL_H
 #ifdef RLGL_IMPLEMENTATION
@@ -91,7 +95,22 @@ typedef struct RlgxState
     int scissorX, scissorY, scissorW, scissorH;
 } RlgxState;
 
+typedef struct RlgxTexture
+{
+    bool used;
+    GXTexObj obj;
+    void* data;
+    int width;
+    int height;
+    u8 gxFormat;
+    u8 wrapS;
+    u8 wrapT;
+    u8 minFilter;
+    u8 magFilter;
+} RlgxTexture;
+
 static RlgxState RLGX = {0};
+static RlgxTexture rlgxTextures[RLGX_MAX_TEXTURES] = {0};
 
 static int rlgxDefaultShaderLocs[RL_MAX_SHADER_LOCATIONS] = {0};
 
@@ -101,6 +120,13 @@ static int rlgxDefaultShaderLocs[RL_MAX_SHADER_LOCATIONS] = {0};
 
 static void* rlgxFifoBuffer = NULL;
 static GXColor rlgxClearColor = {0, 0, 0, 255};
+
+static RlgxTexture* rlgxGetTexture(unsigned int id)
+{
+    if (id == 0 || id > RLGX_MAX_TEXTURES) return NULL;
+    RlgxTexture* tex = &rlgxTextures[id - 1];
+    return tex->used ? tex : NULL;
+}
 
 static Matrix rlgxMatrixIdentity(void)
 {
@@ -905,6 +931,16 @@ void rlglInit(int width, int height)
     RLGX.defaultBatch =
         rlLoadRenderBatch(RL_DEFAULT_BATCH_BUFFERS, RL_DEFAULT_BATCH_BUFFER_ELEMENTS);
     RLGX.currentBatch = &RLGX.defaultBatch;
+
+    // Create default White texture
+    unsigned char whitePixel[4] = {255, 255, 255, 255};
+    RLGX.defaultTextureId =
+        rlLoadTexture(whitePixel, 1, 1, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+    RLGX.currentTextureId = RLGX.defaultTextureId;
+
+    RLGX.defaultBatch =
+        rlLoadRenderBatch(RL_DEFAULT_BATCH_BUFFERS, RL_DEFAULT_BATCH_BUFFER_ELEMENTS);
+    RLGX.currentBatch = &RLGX.defaultBatch;
 }
 
 void rlglClose(void)
@@ -1018,16 +1054,6 @@ void rlDrawRenderBatch(rlRenderBatch* batch)
         rlgxSyncBlendMode();
         rlgxSyncCullMode();
 
-        GX_ClearVtxDesc();
-        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-
-        // TODO: textures
-        GX_SetNumTexGens(0);
-        GX_SetNumTevStages(1);
-        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
-        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
-
         rlVertexBuffer* vb = &batch->vertexBuffer[batch->currentBuffer];
         int vertexOffset = 0;
 
@@ -1055,6 +1081,30 @@ void rlDrawRenderBatch(rlRenderBatch* batch)
 
             if (count > 0)
             {
+                RlgxTexture* tex = rlgxGetTexture(batch->draws[i].textureId);
+
+                GX_ClearVtxDesc();
+                GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+                GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+
+                if (tex != NULL)
+                {
+                    GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+                    GX_LoadTexObj(&tex->obj, GX_TEXMAP0);
+                    GX_SetNumTexGens(1);
+                    GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+                    GX_SetNumTevStages(1);
+                    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+                    GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+                }
+                else
+                {
+                    GX_SetNumTexGens(0);
+                    GX_SetNumTevStages(1);
+                    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+                    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+                }
+
                 GX_Begin(gxPrim, GX_VTXFMT0, (u16)count);
                 for (int v = 0; v < count; v++)
                 {
@@ -1063,6 +1113,10 @@ void rlDrawRenderBatch(rlRenderBatch* batch)
                                     vb->vertices[3 * idx + 2]);
                     GX_Color4u8(vb->colors[4 * idx], vb->colors[4 * idx + 1],
                                 vb->colors[4 * idx + 2], vb->colors[4 * idx + 3]);
+                    if (tex != NULL)
+                    {
+                        GX_TexCoord2f32(vb->texcoords[2 * idx], vb->texcoords[2 * idx + 1]);
+                    }
                 }
                 GX_End();
             }
@@ -1250,12 +1304,163 @@ void rlDrawVertexArrayElementsInstanced(int offset, int count, const void* buffe
 //------------------------------------------------------------------------------------
 unsigned int rlLoadTexture(const void* data, int width, int height, int format, int mipmapCount)
 {
-    (void)data;
-    (void)width;
-    (void)height;
-    (void)format;
     (void)mipmapCount;
-    return 0;
+
+    if (width <= 0 || height <= 0)
+    {
+        return 0;
+    }
+
+    int slot = -1;
+
+    for (int i = 0; i < RLGX_MAX_TEXTURES; i++)
+    {
+        if (!rlgxTextures[i].used)
+        {
+            slot = i;
+            break;
+        }
+    }
+
+    if (slot < 0)
+    {
+        TRACELOG(LOG_ERROR, "Failed to allocate texture slot, no free slots available");
+        return 0;
+    }
+
+    int paddedW = (width + 3) & ~3;
+    int paddedH = (height + 3) & ~3;
+    u8 gxFormat = GX_TF_RGBA8;
+    size_t bufSize = 0;
+
+    if (format == RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA)
+    {
+        gxFormat = GX_TF_IA8;
+        bufSize = (size_t)paddedW * paddedH * 2;
+    }
+    else if (format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 ||
+             format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8)
+    {
+        gxFormat = GX_TF_RGBA8;
+        bufSize = (size_t)paddedW * paddedH * 4;
+    }
+    else
+    {
+        TRACELOG(LOG_ERROR, "%d: Texture format not supported", format);
+        return 0;
+    }
+
+    bufSize = (bufSize + 31) & ~31;
+    u8* dst = (u8*)memalign(32, bufSize);
+    if (!dst)
+    {
+        TRACELOG(LOG_ERROR, "Failed to allocate texture buffer");
+        return 0;
+    }
+
+    if (data != NULL)
+    {
+        const u8* src = (const u8*)data;
+
+        if (gxFormat == GX_TF_IA8)
+        {
+            u8* out = dst;
+            for (int y = 0; y < paddedH; y += 4)
+            {
+                for (int x = 0; x < paddedW; x += 4)
+                {
+                    for (int ty = 0; ty < 4; ty++)
+                    {
+                        for (int tx = 0; tx < 4; tx++)
+                        {
+                            int px = x + tx;
+                            int py = y + ty;
+                            if (px < width && py < height)
+                            {
+                                int sidx = (py * width + px) * 2;
+                                *out++ = src[sidx + 1];  // Alpha
+                                *out++ = src[sidx + 0];  // Intensity (Gray)
+                            }
+                            else
+                            {
+                                *out++ = 0;
+                                *out++ = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            int bpp = (format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8) ? 3 : 4;
+            u8* out = dst;
+            for (int y = 0; y < paddedH; y += 4)
+            {
+                for (int x = 0; x < paddedW; x += 4)
+                {
+                    for (int ty = 0; ty < 4; ty++)
+                    {
+                        for (int tx = 0; tx < 4; tx++)
+                        {
+                            int px = x + tx;
+                            int py = y + ty;
+                            if (px < width && py < height)
+                            {
+                                int sidx = (py * width + px) * bpp;
+                                *out++ = (bpp == 4) ? src[sidx + 3] : 255;  // A
+                                *out++ = src[sidx + 0];                     // R
+                            }
+                            else
+                            {
+                                *out++ = 0;
+                                *out++ = 0;
+                            }
+                        }
+                    }
+                    for (int ty = 0; ty < 4; ty++)
+                    {
+                        for (int tx = 0; tx < 4; tx++)
+                        {
+                            int px = x + tx;
+                            int py = y + ty;
+                            if (px < width && py < height)
+                            {
+                                int sidx = (py * width + px) * bpp;
+                                *out++ = src[sidx + 1];  // G
+                                *out++ = src[sidx + 2];  // B
+                            }
+                            else
+                            {
+                                *out++ = 0;
+                                *out++ = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DCFlushRange(dst, bufSize);
+
+    RlgxTexture* tex = &rlgxTextures[slot];
+    tex->used = true;
+    tex->data = dst;
+    tex->width = width;
+    tex->height = height;
+    tex->gxFormat = gxFormat;
+    tex->wrapS = GX_CLAMP;
+    tex->wrapT = GX_CLAMP;
+    tex->minFilter = GX_NEAR;
+    tex->magFilter = GX_NEAR;
+
+    GX_InitTexObj(&tex->obj, tex->data, (u16)width, (u16)height, gxFormat, tex->wrapS, tex->wrapT,
+                  GX_FALSE);
+    GX_InitTexObjFilterMode(&tex->obj, tex->minFilter, tex->magFilter);
+    GX_InvalidateTexAll();
+
+    return (unsigned int)(slot + 1);
 }
 
 unsigned int rlLoadTextureDepth(int width, int height, bool useRenderBuffer)
@@ -1398,7 +1603,23 @@ const char* rlGetPixelFormatName(unsigned int format)
     }
 }
 
-void rlUnloadTexture(unsigned int id) { (void)id; }
+void rlUnloadTexture(unsigned int id)
+{
+    RlgxTexture* tex = rlgxGetTexture(id);
+    if (tex == NULL)
+    {
+        TRACELOG(LOG_WARNING, "Texture not found");
+        return;
+    }
+
+    if (tex->data != NULL)
+    {
+        free(tex->data);
+    }
+
+    memset(tex, 0, sizeof(RlgxTexture));
+    GX_InvalidateTexAll();
+}
 
 void rlGenTextureMipmaps(unsigned int id, int width, int height, int format, int* mipmaps)
 {
