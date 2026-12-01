@@ -1,56 +1,64 @@
 /**********************************************************************************************
- *
- *   rcore_<platform> template - Functions to manage window, graphics device and
- * inputs
- *
- *   PLATFORM: <PLATFORM>
- *       - TODO: Define the target platform for the core
- *
- *   LIMITATIONS:
- *       - Limitation 01
- *       - Limitation 02
- *
- *   POSSIBLE IMPROVEMENTS:
- *       - Improvement 01
- *       - Improvement 02
- *
- *   ADDITIONAL NOTES:
- *       - TRACELOG() function is located in raylib [utils] module
- *
- *   CONFIGURATION:
- *       #define RCORE_PLATFORM_CUSTOM_FLAG
- *           Custom flag for rcore on target platform -not used-
- *
- *   DEPENDENCIES:
- *       - <platform-specific SDK dependency>
- *
- *
- *   LICENSE: zlib/libpng
- *
- *   Copyright (c) 2013-2026 Ramon Santamaria (@raysan5) and contributors
- *
- *   This software is provided "as-is", without any express or implied warranty.
- * In no event will the authors be held liable for any damages arising from the
- * use of this software.
- *
- *   Permission is granted to anyone to use this software for any purpose,
- * including commercial applications, and to alter it and redistribute it
- * freely, subject to the following restrictions:
- *
- *     1. The origin of this software must not be misrepresented; you must not
- * claim that you wrote the original software. If you use this software in a
- * product, an acknowledgment in the product documentation would be appreciated
- * but is not required.
- *
- *     2. Altered source versions must be plainly marked as such, and must not
- * be misrepresented as being the original software.
- *
- *     3. This notice may not be removed or altered from any source
- * distribution.
- *
- **********************************************************************************************/
+*
+*   rcore_ogc - Functions to manage video output, graphics device and inputs
+*
+*   PLATFORM: OGC (Nintendo Wii / Nintendo GameCube)
+*       - Nintendo Wii (HW_RVL)
+*       - Nintendo GameCube (HW_DOL)
+*
+*   LIMITATIONS:
+*       - Input polling is not yet implemented (PollInputEvents only checks Reset/Power exit state)
+*       - Storage/filesystem initialization (SD/USB/DVD) is not yet implemented
+*       - Single fullscreen output using VIDEO_GetPreferredMode(NULL); desktop window management,
+*         clipboard, cursor styles, and OpenURL() are not available
+*       - Monitor query functions (width, height, refresh rate) currently return stub values
+*       - SwapScreenBuffer() is always VSync-locked via VIDEO_WaitVSync()
+*
+*   POSSIBLE IMPROVEMENTS:
+*       - Implement controller/input polling (PAD for GameCube, WPAD/IR/extensions for Wii)
+*       - Implement gamepad vibration support (PAD_ControlMotor / WPAD_Rumble)
+*       - Initialize filesystem access (e.g. libfat for SD/USB) in InitPlatform()
+*       - Return actual VI dimensions and refresh rate from GetMonitor*() using platform.videoMode
+*
+*   ADDITIONAL NOTES:
+*       - TRACELOG() function is located in raylib [utils] module
+*       - Uses double-buffered uncached XFB (MEM_K0_TO_K1) with GX_CopyDisp() for EFB-to-XFB copy
+*       - High-resolution timing uses the PowerPC Time Base via gettime() and TB_TIMER_CLOCK
+*       - Console Reset/Power buttons are captured through libogc callbacks: Power calls
+*         SYS_POWEROFF on Wii; Reset triggers SYS_HOTRESET on GameCube and returns to loader
+*         (e.g. Homebrew Channel) on Wii
+*
+*   CONFIGURATION:
+*       #define HW_RVL
+*           Selects Nintendo Wii paths (Wii Reset callback signature, SYS_SetPowerCallback,
+*           and SYS_POWEROFF). When undefined, compiles for Nintendo GameCube (HW_DOL)
+*
+*   DEPENDENCIES:
+*       - devkitPPC (PowerPC EABI toolchain)
+*       - libogc (gccore: VIDEO, GX, SYS; ogc/lwp_watchdog)
+*
+*
+*   LICENSE: zlib/libpng
+*
+*   Copyright (c) 2013-2026 Ramon Santamaria (@raysan5) and contributors
+*
+*   This software is provided "as-is", without any express or implied warranty. In no event
+*   will the authors be held liable for any damages arising from the use of this software.
+*
+*   Permission is granted to anyone to use this software for any purpose, including commercial
+*   applications, and to alter it and redistribute it freely, subject to the following restrictions:
+*
+*     1. The origin of this software must not be misrepresented; you must not claim that you
+*     wrote the original software. If you use this software in a product, an acknowledgment
+*     in the product documentation would be appreciated but is not required.
+*
+*     2. Altered source versions must be plainly marked as such, and must not be misrepresented
+*     as being the original software.
+*
+*     3. This notice may not be removed or altered from any source distribution.
+*
+**********************************************************************************************/
 
-// TODO: Include the platform specific libraries
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <stdbool.h>
@@ -530,9 +538,12 @@ int InitPlatform(void)
 #if defined(HW_RVL)
     SYS_SetPowerCallback(OnPowerPressed);
 #endif
-
-    TRACELOG(LOG_INFO, "PLATFORM: CUSTOM: Initialized successfully");
-
+    
+#if defined(PLATFORM_WII)
+    TRACELOG(LOG_INFO, "PLATFORM: NINTENDO_WII: Initialized successfully");
+#else
+    TRACELOG(LOG_INFO, "PLATFORM: NINTENDO_GAMECUBE: Initialized successfully");
+#endif
     return 0;
 }
 
