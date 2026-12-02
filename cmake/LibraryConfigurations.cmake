@@ -259,7 +259,7 @@ elseif ("${PLATFORM}" STREQUAL "Wii")
     include_directories(BEFORE SYSTEM "${DEVKITPRO}/libogc/include")
     link_directories(BEFORE "${DEVKITPRO}/libogc/lib/wii")
 
-    set(LIBS_PUBLIC ogc m wiiuse bte)
+    set(LIBS_PUBLIC wiiuse bte ogc m)
 
 elseif ("${PLATFORM}" STREQUAL "GameCube")
     set(PLATFORM_CPP "PLATFORM_GAMECUBE")
@@ -278,14 +278,16 @@ elseif ("${PLATFORM}" STREQUAL "GameCube")
     if (NOT USE_AUDIO)
         add_compile_definitions(SUPPORT_MODULE_RAUDIO=0)
     endif ()
-    
+
     add_compile_options(-msdata=eabi)
-    
+
     if (NOT NINTENDO_GAMECUBE)
         add_compile_options(-mogc -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections)
-        include_directories(SYSTEM "${DEVKITPRO}/libogc/include")
-        link_directories("${DEVKITPRO}/libogc/lib/cube")
+        add_link_options(-mogc)
     endif ()
+
+    include_directories(BEFORE SYSTEM "${DEVKITPRO}/libogc/include")
+    link_directories(BEFORE "${DEVKITPRO}/libogc/lib/cube")
 
     set(LIBS_PUBLIC ogc m)
 endif ()
