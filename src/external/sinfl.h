@@ -183,6 +183,9 @@ static unsigned long long
 sinfl_read64(const void *p) {
   unsigned long long n;
   memcpy(&n, p, 8);
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+  n = __builtin_bswap64(n);
+#endif
   return n;
 }
 static void
@@ -224,7 +227,11 @@ sinfl_refill(struct sinfl *s) {
       int byteswant = bitswant >> 3;
       int bytesuse = s->bitend - s->bitptr <= byteswant ? (int)(s->bitend - s->bitptr) : byteswant;
       unsigned long long n = 0;
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+      for (int i = 0; i < bytesuse; i++) n |= ((unsigned long long)s->bitptr[i]) << (i << 3);
+#else
       memcpy(&n, s->bitptr, bytesuse);
+#endif
       s->bitbuf |= n << s->bitcnt;
       s->bitptr += bytesuse;
       s->bitcnt += bytesuse << 3;
