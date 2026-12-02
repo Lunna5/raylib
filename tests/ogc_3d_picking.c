@@ -12,8 +12,31 @@
 *   Copyright (c) 2015-2025 Ramon Santamaria (@raysan5)
 *
 ********************************************************************************************/
+#include <malloc.h>
+#include <ogc/system.h>
 
 #include "raylib.h"
+
+void print_ram_usage(void) {
+    struct mallinfo mi = mallinfo();
+
+    // Heap memory currently allocated vs. free inside the heap
+    u32 heap_used = mi.uordblks;
+    u32 heap_free = mi.fordblks;
+
+    // Unclaimed physical memory remaining in MEM1 (24 MB total)
+    u32 mem1_free = SYS_GetArena1Size();
+
+#ifdef HW_RVL
+    // Unclaimed physical memory remaining in MEM2 (64 MB total on Wii)
+    u32 mem2_free = SYS_GetArena2Size();
+    TraceLog(LOG_INFO, "[RAM] Heap Used: %u KB | Heap Free: %u KB | MEM1 Arena Free: %u KB | MEM2 Arena Free: %u KB\n",
+               heap_used / 1024, heap_free / 1024, mem1_free / 1024, mem2_free / 1024);
+#else
+    TraceLog(LOG_INFO, "[RAM] Heap Used: %u KB | Heap Free: %u KB | MEM1 Arena Free: %u KB\n",
+               heap_used / 1024, heap_free / 1024, mem1_free / 1024);
+#endif
+}
 
 //------------------------------------------------------------------------------------
 // Program main entry point
@@ -24,6 +47,7 @@ int main(void)
     //--------------------------------------------------------------------------------------
     const int screenWidth = 800;
     const int screenHeight = 450;
+    int frame = 0;
 
     InitWindow(screenWidth, screenHeight, "raylib [core] example - 3d picking");
 
@@ -114,6 +138,14 @@ int main(void)
 
             DrawCircleV(ballPosition, 10, MAROON);
         EndDrawing();
+
+        if ((frame % 60) == 0)
+        {
+            TraceLog(LOG_INFO, "TEST 3D: frame=%d fps=%d cam=(%.1f, %.1f, %.1f)",
+                     frame, GetFPS(), camera.position.x, camera.position.y, camera.position.z);
+            print_ram_usage();
+        }
+        frame++;
         //----------------------------------------------------------------------------------
     }
 
