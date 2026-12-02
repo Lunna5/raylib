@@ -1299,7 +1299,7 @@ void UploadMesh(Mesh *mesh, bool dynamic)
     mesh->vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_BONEWEIGHTS] = 0;  // Vertex buffer: boneWeights
 #endif
 
-#if defined(GRAPHICS_API_OPENGL_33) || defined(GRAPHICS_API_OPENGL_ES2)
+#if defined(GRAPHICS_API_OPENGL_33) || defined(GRAPHICS_API_OPENGL_ES2) || defined(GRAPHICS_API_GX)
     mesh->vaoId = rlLoadVertexArray();
 
     rlEnableVertexArray(mesh->vaoId);
@@ -1483,6 +1483,47 @@ void DrawMesh(Mesh mesh, Material material, Matrix transform)
     rlDisableStatePointer(GL_NORMAL_ARRAY);
     rlDisableStatePointer(GL_COLOR_ARRAY);
 
+    rlDisableTexture();
+#endif
+
+#if defined(GRAPHICS_API_GX)
+    if (mesh.vboId == NULL) return;
+    rlDrawRenderBatchActive();
+    if ((mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD] > 0) &&
+        (material.maps[MATERIAL_MAP_DIFFUSE].texture.id > 0))
+    {
+        rlEnableTexture(material.maps[MATERIAL_MAP_DIFFUSE].texture.id);
+    }
+    else rlDisableTexture();
+    rlEnableVertexBuffer(mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION]);
+    rlSetVertexAttribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION, 3, RL_FLOAT, 0, 0, 0);
+    if (mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD] > 0)
+    {
+        rlEnableVertexBuffer(mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD]);
+        rlSetVertexAttribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD, 2, RL_FLOAT, 0, 0, 0);
+    }
+    else rlDisableVertexAttribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD);
+    if (mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR] > 0)
+    {
+        rlEnableVertexBuffer(mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR]);
+        rlSetVertexAttribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR, 4, RL_UNSIGNED_BYTE, 1, 0, 0);
+    }
+    else rlDisableVertexAttribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR);
+    if (mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_INDICES] > 0)
+        rlEnableVertexBufferElement(mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_INDICES]);
+    else
+        rlDisableVertexBufferElement();
+    rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(transform));
+        rlColor4ub(material.maps[MATERIAL_MAP_DIFFUSE].color.r,
+                   material.maps[MATERIAL_MAP_DIFFUSE].color.g,
+                   material.maps[MATERIAL_MAP_DIFFUSE].color.b,
+                   material.maps[MATERIAL_MAP_DIFFUSE].color.a);
+        if (mesh.indices != NULL) rlDrawVertexArrayElements(0, mesh.triangleCount*3, NULL);
+        else rlDrawVertexArray(0, mesh.vertexCount);
+    rlPopMatrix();
+    rlDisableVertexBuffer();
+    rlDisableVertexBufferElement();
     rlDisableTexture();
 #endif
 
@@ -1703,6 +1744,11 @@ void DrawMesh(Mesh mesh, Material material, Matrix transform)
 // Draw multiple mesh instances with material and different transforms
 void DrawMeshInstanced(Mesh mesh, Material material, const Matrix *transforms, int instances)
 {
+#if defined(GRAPHICS_API_GX)
+    for (int i = 0; i < instances; i++) DrawMesh(mesh, material, transforms[i]);
+    return;
+#endif
+
 #if defined(GRAPHICS_API_OPENGL_33) || defined(GRAPHICS_API_OPENGL_ES2)
     // Instancing required variables
     float16 *instanceTransform = NULL;

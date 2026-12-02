@@ -16,6 +16,10 @@
 #define RLGX_MAX_TEXTURES 512
 #endif
 
+#ifndef RLGX_MAX_BUFFERS
+#define RLGX_MAX_BUFFERS 512
+#endif
+
 #include "raylib.h"
 #ifndef RLGL_H
 #ifdef RLGL_IMPLEMENTATION
@@ -93,6 +97,13 @@ typedef struct RlgxState
     bool blendEnabled;
     bool scissorEnabled;  // yuri
     int scissorX, scissorY, scissorW, scissorH;
+
+    // Mesh / VBO binding state
+    unsigned int boundTextureId;
+    unsigned int activeVboId;
+    unsigned int activeEboId;
+    unsigned int attribVbo[10];
+    unsigned int vaoCounter;
 } RlgxState;
 
 typedef struct RlgxTexture
@@ -113,6 +124,22 @@ static RlgxState RLGX = {0};
 static RlgxTexture rlgxTextures[RLGX_MAX_TEXTURES] = {0};
 
 static int rlgxDefaultShaderLocs[RL_MAX_SHADER_LOCATIONS] = {0};
+
+typedef struct RlgxBuffer
+{
+    bool used;
+    void* data;
+    int size;
+} RlgxBuffer;
+
+static RlgxBuffer rlgxBuffers[RLGX_MAX_BUFFERS] = {0};
+
+static RlgxBuffer* rlgxGetBuffer(unsigned int id)
+{
+    if (id == 0 || id > RLGX_MAX_BUFFERS) return NULL;
+    RlgxBuffer* buf = &rlgxBuffers[id - 1];
+    return buf->used ? buf : NULL;
+}
 
 // Now the GPU + CPU can work in parallel, so we can start drawing the next frame while the previous
 // is being rendered
@@ -617,17 +644,23 @@ bool rlEnableVertexArray(unsigned int vaoId)
 
 void rlDisableVertexArray(void) {}
 
-void rlEnableVertexBuffer(unsigned int id) { (void)id; }
+void rlEnableVertexBuffer(unsigned int id) { RLGX.activeVboId = id; }
 
-void rlDisableVertexBuffer(void) {}
+void rlDisableVertexBuffer(void) { RLGX.activeVboId = 0; }
 
-void rlEnableVertexBufferElement(unsigned int id) { (void)id; }
+void rlEnableVertexBufferElement(unsigned int id) { RLGX.activeEboId = id; }
 
-void rlDisableVertexBufferElement(void) {}
+void rlDisableVertexBufferElement(void) { RLGX.activeEboId = 0; }
 
 void rlEnableVertexAttribute(unsigned int index) { (void)index; }
 
-void rlDisableVertexAttribute(unsigned int index) { (void)index; }
+void rlDisableVertexAttribute(unsigned int index)
+{
+    if (index < 10)
+    {
+        RLGX.attribVbo[index] = 0;
+    }
+}
 
 void rlEnableStatePointer(int vertexAttribType, void* buffer)
 {
@@ -642,9 +675,9 @@ void rlDisableStatePointer(int vertexAttribType) { (void)vertexAttribType; }
 //------------------------------------------------------------------------------------
 void rlActiveTextureSlot(int slot) { (void)slot; }
 
-void rlEnableTexture(unsigned int id) { (void)id; }
+void rlEnableTexture(unsigned int id) { RLGX.boundTextureId = id; }
 
-void rlDisableTexture(void) {}
+void rlDisableTexture(void) { RLGX.boundTextureId = 0; }
 
 void rlEnableTextureCubemap(unsigned int id) { (void)id; }
 
@@ -1252,53 +1285,114 @@ void rlSetTexture(unsigned int id)
 //------------------------------------------------------------------------------------
 // Functions Definition - Vertex buffers management
 //------------------------------------------------------------------------------------
-unsigned int rlLoadVertexArray(void) { return 0; }
+unsigned int rlLoadVertexArray(void) { return ++RLGX.vaoCounter; }
 
 unsigned int rlLoadVertexBuffer(const void* buffer, int size, bool dynamic)
 {
-    (void)buffer;
-    (void)size;
     (void)dynamic;
-    return 0;
+
+    if (size <= 0)
+    {
+        return 0;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < RLGX_MAX_BUFFERS; i++)
+    {
+        if (!rlgxBuffers[i].used)
+        {
+            slot = i;
+            break;
+        }
+    }
+
+    if (slot < 0)
+    {
+        TRACELOG(LOG_ERROR, "RLGX: No free vertex buffer slots (RLGX_MAX_BUFFERS)");
+        return 0;
+    }
+
+    size_t alignedSize = ((size_t)size + 31) & ~31;
+    void* dst = memalign(32, alignedSize);
+
+    if (dst == NULL)
+    {
+        TRACELOG(LOG_ERROR, "RLGX: Failed to allocate vertex buffer (%d bytes)", size);
+        return 0;
+    }
+
+    if (buffer != NULL)
+    {
+        memcpy(dst, buffer, size);
+    }
+    else
+    {
+        memset(dst, 0, size);
+    }
+
+    DCFlushRange(dst, alignedSize);
+
+    rlgxBuffers[slot].used = true;
+    rlgxBuffers[slot].data = dst;
+    rlgxBuffers[slot].size = alignedSize;
+
+    return (unsigned int)(slot + 1);
 }
 
 unsigned int rlLoadVertexBufferElement(const void* buffer, int size, bool dynamic)
 {
-    (void)buffer;
-    (void)size;
-    (void)dynamic;
-    return 0;
+    return rlLoadVertexBuffer(buffer, size, dynamic);
 }
 
 void rlUpdateVertexBuffer(unsigned int bufferId, const void* data, int dataSize, int offset)
 {
-    (void)bufferId;
-    (void)data;
-    (void)dataSize;
-    (void)offset;
+    RlgxBuffer* buf = rlgxGetBuffer(bufferId);
+    if (buf == NULL || data == NULL || dataSize <= 0 || offset < 0 ||
+        offset + dataSize > (int)buf->size)
+    {
+        TRACELOG(LOG_ERROR, "RLGX: Invalid parameters for rlUpdateVertexBuffer");
+        return;
+    }
+
+    memcpy((char*)buf->data + offset, data, dataSize);
+    DCFlushRange((char*)buf->data + offset, dataSize);
 }
 
 void rlUpdateVertexBufferElements(unsigned int id, const void* data, int dataSize, int offset)
 {
-    (void)id;
-    (void)data;
-    (void)dataSize;
-    (void)offset;
+    rlUpdateVertexBuffer(id, data, dataSize, offset);
 }
 
 void rlUnloadVertexArray(unsigned int vaoId) { (void)vaoId; }
 
-void rlUnloadVertexBuffer(unsigned int vboId) { (void)vboId; }
+void rlUnloadVertexBuffer(unsigned int vboId)
+{
+    if (vboId == 0) return;
+
+    RlgxBuffer* buf = rlgxGetBuffer(vboId);
+    if (buf == NULL)
+    {
+        TRACELOG(LOG_WARNING, "RLGX: Invalid vertex buffer ID (%u)", vboId);
+        return;
+    }
+
+    if (buf->data != NULL)
+    {
+        free(buf->data);
+    }
+
+    memset(buf, 0, sizeof(RlgxBuffer));
+}
 
 void rlSetVertexAttribute(unsigned int index, int compSize, int type, bool normalized, int stride,
                           int offset)
 {
-    (void)index;
     (void)compSize;
     (void)type;
     (void)normalized;
     (void)stride;
     (void)offset;
+    if (index < 10) RLGX.attribVbo[index] = RLGX.activeVboId;
 }
 
 void rlSetVertexAttributeDivisor(unsigned int index, int divisor)
@@ -1315,17 +1409,107 @@ void rlSetVertexAttributeDefault(int locIndex, const void* value, int attribType
     (void)count;
 }
 
+static void rlgxApplyMatricesEx(Matrix mv)
+{
+    Matrix saved = RLGX.modelview;
+    RLGX.modelview = mv;
+    rlgxApplyMatrices();
+    RLGX.modelview = saved;
+}
+
+// Thank you AI im not that smart 
+static void rlgxDrawMeshArrays(int offset, int count, const unsigned short* indices)
+{
+    if (count <= 0) return;
+    RlgxBuffer* posBuf = rlgxGetBuffer(RLGX.attribVbo[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION]);
+    if (posBuf == NULL) return;
+    RlgxBuffer* texBuf = rlgxGetBuffer(RLGX.attribVbo[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD]);
+    RlgxBuffer* clrBuf = rlgxGetBuffer(RLGX.attribVbo[RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR]);
+    RlgxTexture* tex   = (texBuf != NULL) ? rlgxGetTexture(RLGX.boundTextureId) : NULL;
+    Matrix mv = RLGX.transformRequired ? rlgxMatrixMultiply(RLGX.modelview, RLGX.transform)
+                                       : RLGX.modelview;
+    rlgxApplyMatricesEx(mv);
+    rlgxSyncZMode();
+    rlgxSyncBlendMode();
+    rlgxSyncCullMode();
+    GX_InvVtxCache();
+    GX_ClearVtxDesc();
+    GX_SetArray(GX_VA_POS, posBuf->data, 3 * sizeof(float));
+    GX_SetVtxDesc(GX_VA_POS, GX_INDEX16);
+    if (clrBuf != NULL)
+    {
+        GX_SetArray(GX_VA_CLR0, clrBuf->data, 4);
+        GX_SetVtxDesc(GX_VA_CLR0, GX_INDEX16);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
+                       GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    }
+    else
+    {
+        GXColor matColor = {RLGX.colorr, RLGX.colorg, RLGX.colorb, RLGX.colora};
+        GX_SetChanMatColor(GX_COLOR0A0, matColor);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_REG,
+                       GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    }
+    if (tex != NULL)
+    {
+        GX_SetArray(GX_VA_TEX0, texBuf->data, 2 * sizeof(float));
+        GX_SetVtxDesc(GX_VA_TEX0, GX_INDEX16);
+        GX_LoadTexObj(&tex->obj, GX_TEXMAP0);
+        GX_SetNumTexGens(1);
+        GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+    }
+    else
+    {
+        GX_SetNumTexGens(0);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    }
+
+    int remaining = count - (count % 3);
+    int base = offset;
+    while (remaining > 0)
+    {
+        int chunk = (remaining > 65532) ? 65532 : remaining;
+        GX_Begin(GX_TRIANGLES, GX_VTXFMT0, (u16)chunk);
+        for (int i = 0; i < chunk; i++)
+        {
+            u16 idx = (indices != NULL) ? indices[base + i] : (u16)(base + i);
+            GX_Position1x16(idx);
+            if (clrBuf != NULL) GX_Color1x16(idx);
+            if (tex != NULL)    GX_TexCoord1x16(idx);
+        }
+        GX_End();
+        base += chunk;
+        remaining -= chunk;
+    }
+
+    if (clrBuf == NULL)
+    {
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
+                       GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    }
+}
+
 void rlDrawVertexArray(int offset, int count)
 {
-    (void)offset;
-    (void)count;
+    rlgxDrawMeshArrays(offset, count, NULL);
 }
 
 void rlDrawVertexArrayElements(int offset, int count, const void* buffer)
 {
-    (void)offset;
-    (void)count;
-    (void)buffer;
+    const unsigned short* indices = (const unsigned short*)buffer;
+
+    if (indices == NULL)
+    {
+        RlgxBuffer* ebo = rlgxGetBuffer(RLGX.activeEboId);
+        if (ebo != NULL) indices = (const unsigned short*)ebo->data;
+    }
+
+    rlgxDrawMeshArrays(offset, count, indices);
 }
 
 void rlDrawVertexArrayInstanced(int offset, int count, int instances)
@@ -1346,7 +1530,8 @@ void rlDrawVertexArrayElementsInstanced(int offset, int count, const void* buffe
 //------------------------------------------------------------------------------------
 // Functions Definition - Textures management
 //------------------------------------------------------------------------------------
-static void rlgxSwizzleI8(u8* dst, const void* data, int width, int height, int paddedW, int paddedH)
+static void rlgxSwizzleI8(u8* dst, const void* data, int width, int height, int paddedW,
+                          int paddedH)
 {
     const u8* src = (const u8*)data;
     u8* out = dst;
@@ -1367,7 +1552,8 @@ static void rlgxSwizzleI8(u8* dst, const void* data, int width, int height, int 
     }
 }
 
-static void rlgxSwizzleIA8(u8* dst, const void* data, int width, int height, int paddedW, int paddedH)
+static void rlgxSwizzleIA8(u8* dst, const void* data, int width, int height, int paddedW,
+                           int paddedH)
 {
     const u8* src = (const u8*)data;
     u8* out = dst;
@@ -1398,7 +1584,8 @@ static void rlgxSwizzleIA8(u8* dst, const void* data, int width, int height, int
     }
 }
 
-static void rlgxSwizzleRGB565(u8* dst, const void* data, int width, int height, int paddedW, int paddedH)
+static void rlgxSwizzleRGB565(u8* dst, const void* data, int width, int height, int paddedW,
+                              int paddedH)
 {
     const u16* src16 = (const u16*)data;
     u16* out16 = (u16*)dst;
@@ -1419,7 +1606,8 @@ static void rlgxSwizzleRGB565(u8* dst, const void* data, int width, int height, 
     }
 }
 
-static void rlgxSwizzleRGB5A3(u8* dst, const void* data, int width, int height, int paddedW, int paddedH, int format)
+static void rlgxSwizzleRGB5A3(u8* dst, const void* data, int width, int height, int paddedW,
+                              int paddedH, int format)
 {
     const u16* src16 = (const u16*)data;
     u16* out16 = (u16*)dst;
@@ -1474,7 +1662,8 @@ static void rlgxSwizzleRGB5A3(u8* dst, const void* data, int width, int height, 
     }
 }
 
-static void rlgxSwizzleRGBA8(u8* dst, const void* data, int width, int height, int paddedW, int paddedH, int format)
+static void rlgxSwizzleRGBA8(u8* dst, const void* data, int width, int height, int paddedW,
+                             int paddedH, int format)
 {
     const u8* src = (const u8*)data;
     int bpp = (format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8) ? 3 : 4;
