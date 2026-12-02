@@ -928,10 +928,6 @@ void rlglInit(int width, int height)
     RLGX.scissorW = RLGX.fbWidth;
     RLGX.scissorH = RLGX.fbHeight;
 
-    RLGX.defaultBatch =
-        rlLoadRenderBatch(RL_DEFAULT_BATCH_BUFFERS, RL_DEFAULT_BATCH_BUFFER_ELEMENTS);
-    RLGX.currentBatch = &RLGX.defaultBatch;
-
     // Create default White texture
     unsigned char whitePixel[4] = {255, 255, 255, 255};
     RLGX.defaultTextureId =
