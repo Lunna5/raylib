@@ -259,7 +259,7 @@ elseif ("${PLATFORM}" STREQUAL "Wii")
     include_directories(BEFORE SYSTEM "${DEVKITPRO}/libogc/include")
     link_directories(BEFORE "${DEVKITPRO}/libogc/lib/wii")
 
-    set(LIBS_PUBLIC wiiuse bte ogc m)
+    set(LIBS_PUBLIC wiiuse bte fat ogc m)
 
 elseif ("${PLATFORM}" STREQUAL "GameCube")
     set(PLATFORM_CPP "PLATFORM_GAMECUBE")
@@ -289,7 +289,7 @@ elseif ("${PLATFORM}" STREQUAL "GameCube")
     include_directories(BEFORE SYSTEM "${DEVKITPRO}/libogc/include")
     link_directories(BEFORE "${DEVKITPRO}/libogc/lib/cube")
 
-    set(LIBS_PUBLIC ogc m)
+    set(LIBS_PUBLIC fat ogc m)
 endif ()
 
 if (NOT ${OPENGL_VERSION} MATCHES "OFF")

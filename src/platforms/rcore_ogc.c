@@ -64,6 +64,7 @@
 #include <ogc/lwp_watchdog.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <fat.h>
 
 #if defined(HW_RVL)
 #include <wiiuse/wpad.h>
@@ -84,6 +85,11 @@ typedef struct
     u32 xfbIndex;             // Framebuffer index
     double rumbleEndTime[4];  // Rumble end times for each controller
     bool initialized;         // Platform initialized flag
+
+    // FS
+    bool fatMounted;          // FAT filesystem mounted flag
+    bool dvdMounted;          // DVD filesystem mounted flag
+    char storageRoot[32];     // Storage root path (e.g., "sd:/", "dvd:/", "/")
 } PlatformData;
 
 typedef enum
@@ -594,6 +600,46 @@ static void OnPowerPressed(void) { ogcExitAction = OGC_EXIT_POWEROFF; }
 // Module Internal Functions Definition
 //----------------------------------------------------------------------------------
 
+static void InitStorage(void)
+{
+    platform.fatMounted = false;
+    platform.dvdMounted = false;
+    strcpy(platform.storageRoot, "/");
+
+    if (fatInitDefault())
+    {
+        platform.fatMounted = true;
+        TRACELOG(LOG_INFO, "STORAGE: FAT filesystem mounted successfully");
+    }
+    else
+    {
+        TRACELOG(LOG_WARNING, "STORAGE: FAT filesystem not mounted, SD/USB access unavailable");
+    }
+
+    // TODO: Implement DVD filesystem
+
+    const char *cwd = GetWorkingDirectory();
+    if (cwd != NULL && cwd[0] != '\0')
+    {
+        strncpy(platform.storageRoot, cwd, sizeof(platform.storageRoot) - 1);
+        platform.storageRoot[sizeof(platform.storageRoot) - 1] = '\0';
+    }
+
+    TRACELOG(LOG_INFO, "STORAGE: Active working directory: %s", platform.storageRoot);
+}
+
+static void CloseStorage(void)
+{
+    if (platform.fatMounted)
+    {
+        fatUnmount("sd:");
+        fatUnmount("usb:");
+        platform.fatMounted = false;
+    }
+
+    // TODO: Implement DVD filesystem unmounting (if I ever implement it)
+}
+
 // Initialize platform: graphics, inputs and more
 int InitPlatform(void)
 {
@@ -659,6 +705,7 @@ int InitPlatform(void)
     InitTimer();
     //----------------------------------------------------------------------------
 
+    InitStorage();
     // TODO: Initialize storage system
     //----------------------------------------------------------------------------
     CORE.Storage.basePath = GetWorkingDirectory();
@@ -697,6 +744,10 @@ int InitPlatform(void)
 // Close platform
 void ClosePlatform(void)
 {
+    CloseStorage();
+
+    for (int i = 0; i < 4; i++) PAD_ControlMotor(i, PAD_MOTOR_STOP);
+
     if (ogcExitAction == OGC_EXIT_POWEROFF)
     {
 #if defined(HW_RVL)
@@ -712,8 +763,6 @@ void ClosePlatform(void)
         SYS_ResetSystem(SYS_HOTRESET, 0, 0);
 #endif
     }
-
-    for (int i = 0; i < 4; i++) PAD_ControlMotor(i, PAD_MOTOR_STOP);
 }
 
 // EOF
