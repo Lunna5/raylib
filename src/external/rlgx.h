@@ -944,6 +944,12 @@ void rlglClose(void)
     rlUnloadRenderBatch(RLGX.defaultBatch);
     RLGX.currentBatch = NULL;
 
+    if (RLGX.defaultTextureId > 0)
+    {
+        rlUnloadTexture(RLGX.defaultTextureId);
+        RLGX.defaultTextureId = 0;
+    }
+
     if (rlgxFifoBuffer != NULL)
     {
         GX_DrawDone();
