@@ -251,6 +251,24 @@ static void rlgxSyncBlendMode(void)
     }
 }
 
+static bool rlgxIsPow2(int v) { return (v > 0) && ((v & (v - 1)) == 0); }
+
+static u8 rlgxToGxWrap(int rlWrap, bool isPow2)
+{
+    if (!isPow2) return GX_CLAMP;
+    switch (rlWrap)
+    {
+        case RL_TEXTURE_WRAP_REPEAT:
+            return GX_REPEAT;
+        case RL_TEXTURE_WRAP_MIRROR_REPEAT:
+            return GX_MIRROR;
+        case RL_TEXTURE_WRAP_CLAMP:
+        case RL_TEXTURE_WRAP_MIRROR_CLAMP:
+        default:
+            return GX_CLAMP;
+    }
+}
+
 //------------------------------------------------------------------------------------
 // Functions Definition - Matrix operations
 //------------------------------------------------------------------------------------
@@ -634,9 +652,33 @@ void rlDisableTextureCubemap(void) {}
 
 void rlTextureParameters(unsigned int id, int param, int value)
 {
-    (void)id;
-    (void)param;
-    (void)value;
+    RlgxTexture* tex = rlgxGetTexture(id);
+
+    if (tex == NULL)
+    {
+        TRACELOG(LOG_WARNING, "Texture ID %d cannot be null!", id);
+        return;
+    }
+
+    switch (param)
+    {
+        case RL_TEXTURE_WRAP_S:
+            tex->wrapS = rlgxToGxWrap(value, rlgxIsPow2(tex->width));
+            break;
+        case RL_TEXTURE_WRAP_T:
+            tex->wrapT = rlgxToGxWrap(value, rlgxIsPow2(tex->height));
+            break;
+        case RL_TEXTURE_MIN_FILTER:
+            tex->minFilter = value == RL_TEXTURE_FILTER_NEAREST ? GX_NEAR : GX_LINEAR;
+            break;
+        case RL_TEXTURE_MAG_FILTER:
+            tex->magFilter = (value == RL_TEXTURE_FILTER_NEAREST) ? GX_NEAR : GX_LINEAR;
+            break;
+    }
+
+    GX_InitTexObjWrapMode(&tex->obj, tex->wrapS, tex->wrapT);
+    GX_InitTexObjFilterMode(&tex->obj, tex->minFilter, tex->magFilter);
+    GX_InvalidateTexAll();
 }
 
 void rlCubemapParameters(unsigned int id, int param, int value)
@@ -1304,6 +1346,185 @@ void rlDrawVertexArrayElementsInstanced(int offset, int count, const void* buffe
 //------------------------------------------------------------------------------------
 // Functions Definition - Textures management
 //------------------------------------------------------------------------------------
+static void rlgxSwizzleI8(u8* dst, const void* data, int width, int height, int paddedW, int paddedH)
+{
+    const u8* src = (const u8*)data;
+    u8* out = dst;
+    for (int y = 0; y < paddedH; y += 4)
+    {
+        for (int x = 0; x < paddedW; x += 8)
+        {
+            for (int ty = 0; ty < 4; ty++)
+            {
+                for (int tx = 0; tx < 8; tx++)
+                {
+                    int px = x + tx;
+                    int py = y + ty;
+                    *out++ = (px < width && py < height) ? src[py * width + px] : 0;
+                }
+            }
+        }
+    }
+}
+
+static void rlgxSwizzleIA8(u8* dst, const void* data, int width, int height, int paddedW, int paddedH)
+{
+    const u8* src = (const u8*)data;
+    u8* out = dst;
+    for (int y = 0; y < paddedH; y += 4)
+    {
+        for (int x = 0; x < paddedW; x += 4)
+        {
+            for (int ty = 0; ty < 4; ty++)
+            {
+                for (int tx = 0; tx < 4; tx++)
+                {
+                    int px = x + tx;
+                    int py = y + ty;
+                    if (px < width && py < height)
+                    {
+                        int sidx = (py * width + px) * 2;
+                        *out++ = src[sidx + 1];  // Alpha
+                        *out++ = src[sidx + 0];  // Intensity (Gray)
+                    }
+                    else
+                    {
+                        *out++ = 0;
+                        *out++ = 0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void rlgxSwizzleRGB565(u8* dst, const void* data, int width, int height, int paddedW, int paddedH)
+{
+    const u16* src16 = (const u16*)data;
+    u16* out16 = (u16*)dst;
+    for (int y = 0; y < paddedH; y += 4)
+    {
+        for (int x = 0; x < paddedW; x += 4)
+        {
+            for (int ty = 0; ty < 4; ty++)
+            {
+                for (int tx = 0; tx < 4; tx++)
+                {
+                    int px = x + tx;
+                    int py = y + ty;
+                    *out16++ = (px < width && py < height) ? src16[py * width + px] : 0;
+                }
+            }
+        }
+    }
+}
+
+static void rlgxSwizzleRGB5A3(u8* dst, const void* data, int width, int height, int paddedW, int paddedH, int format)
+{
+    const u16* src16 = (const u16*)data;
+    u16* out16 = (u16*)dst;
+    for (int y = 0; y < paddedH; y += 4)
+    {
+        for (int x = 0; x < paddedW; x += 4)
+        {
+            for (int ty = 0; ty < 4; ty++)
+            {
+                for (int tx = 0; tx < 4; tx++)
+                {
+                    int px = x + tx;
+                    int py = y + ty;
+                    u16 gxPx = 0;
+
+                    if (px < width && py < height)
+                    {
+                        u16 p = src16[py * width + px];
+                        if (format == RL_PIXELFORMAT_UNCOMPRESSED_R5G5B5A1)
+                        {
+                            u16 r5 = (p >> 11) & 0x1F;
+                            u16 g5 = (p >> 6) & 0x1F;
+                            u16 b5 = (p >> 1) & 0x1F;
+                            u16 a1 = p & 0x01;
+                            gxPx = a1 ? (0x8000 | (r5 << 10) | (g5 << 5) | b5)
+                                      : (((r5 >> 1) << 8) | ((g5 >> 1) << 4) | (b5 >> 1));
+                        }
+                        else  // R4G4B4A4
+                        {
+                            u16 r4 = (p >> 12) & 0x0F;
+                            u16 g4 = (p >> 8) & 0x0F;
+                            u16 b4 = (p >> 4) & 0x0F;
+                            u16 a4 = p & 0x0F;
+                            if (a4 == 0x0F)
+                            {
+                                u16 r5 = (r4 << 1) | (r4 >> 3);
+                                u16 g5 = (g4 << 1) | (g4 >> 3);
+                                u16 b5 = (b4 << 1) | (b4 >> 3);
+                                gxPx = 0x8000 | (r5 << 10) | (g5 << 5) | b5;
+                            }
+                            else
+                            {
+                                gxPx = ((a4 >> 1) << 12) | (r4 << 8) | (g4 << 4) | b4;
+                            }
+                        }
+                    }
+
+                    *out16++ = gxPx;
+                }
+            }
+        }
+    }
+}
+
+static void rlgxSwizzleRGBA8(u8* dst, const void* data, int width, int height, int paddedW, int paddedH, int format)
+{
+    const u8* src = (const u8*)data;
+    int bpp = (format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8) ? 3 : 4;
+    u8* out = dst;
+    for (int y = 0; y < paddedH; y += 4)
+    {
+        for (int x = 0; x < paddedW; x += 4)
+        {
+            for (int ty = 0; ty < 4; ty++)
+            {
+                for (int tx = 0; tx < 4; tx++)
+                {
+                    int px = x + tx;
+                    int py = y + ty;
+                    if (px < width && py < height)
+                    {
+                        int sidx = (py * width + px) * bpp;
+                        *out++ = (bpp == 4) ? src[sidx + 3] : 255;  // A
+                        *out++ = src[sidx + 0];                     // R
+                    }
+                    else
+                    {
+                        *out++ = 0;
+                        *out++ = 0;
+                    }
+                }
+            }
+            for (int ty = 0; ty < 4; ty++)
+            {
+                for (int tx = 0; tx < 4; tx++)
+                {
+                    int px = x + tx;
+                    int py = y + ty;
+                    if (px < width && py < height)
+                    {
+                        int sidx = (py * width + px) * bpp;
+                        *out++ = src[sidx + 1];  // G
+                        *out++ = src[sidx + 2];  // B
+                    }
+                    else
+                    {
+                        *out++ = 0;
+                        *out++ = 0;
+                    }
+                }
+            }
+        }
+    }
+}
+
 unsigned int rlLoadTexture(const void* data, int width, int height, int format, int mipmapCount)
 {
     (void)mipmapCount;
@@ -1335,21 +1556,34 @@ unsigned int rlLoadTexture(const void* data, int width, int height, int format, 
     u8 gxFormat = GX_TF_RGBA8;
     size_t bufSize = 0;
 
-    if (format == RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA)
+    switch (format)
     {
-        gxFormat = GX_TF_IA8;
-        bufSize = (size_t)paddedW * paddedH * 2;
-    }
-    else if (format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 ||
-             format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8)
-    {
-        gxFormat = GX_TF_RGBA8;
-        bufSize = (size_t)paddedW * paddedH * 4;
-    }
-    else
-    {
-        TRACELOG(LOG_ERROR, "%d: Texture format not supported", format);
-        return 0;
+        case RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE:
+            gxFormat = GX_TF_I8;
+            paddedW = (width + 7) & ~7;
+            bufSize = (size_t)paddedW * paddedH;
+            break;
+        case RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA:
+            gxFormat = GX_TF_IA8;
+            bufSize = (size_t)paddedW * paddedH * 2;
+            break;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R5G6B5:
+            gxFormat = GX_TF_RGB565;
+            bufSize = (size_t)paddedW * paddedH * 2;
+            break;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R5G5B5A1:
+        case RL_PIXELFORMAT_UNCOMPRESSED_R4G4B4A4:
+            gxFormat = GX_TF_RGB5A3;
+            bufSize = (size_t)paddedW * paddedH * 2;
+            break;
+        case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8:
+        case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
+            gxFormat = GX_TF_RGBA8;
+            bufSize = (size_t)paddedW * paddedH * 4;
+            break;
+        default:
+            TRACELOG(LOG_ERROR, "%d: Texture format not supported", format);
+            return 0;
     }
 
     bufSize = (bufSize + 31) & ~31;
@@ -1362,86 +1596,30 @@ unsigned int rlLoadTexture(const void* data, int width, int height, int format, 
 
     if (data != NULL)
     {
-        const u8* src = (const u8*)data;
-
-        if (gxFormat == GX_TF_IA8)
+        switch (gxFormat)
         {
-            u8* out = dst;
-            for (int y = 0; y < paddedH; y += 4)
-            {
-                for (int x = 0; x < paddedW; x += 4)
-                {
-                    for (int ty = 0; ty < 4; ty++)
-                    {
-                        for (int tx = 0; tx < 4; tx++)
-                        {
-                            int px = x + tx;
-                            int py = y + ty;
-                            if (px < width && py < height)
-                            {
-                                int sidx = (py * width + px) * 2;
-                                *out++ = src[sidx + 1];  // Alpha
-                                *out++ = src[sidx + 0];  // Intensity (Gray)
-                            }
-                            else
-                            {
-                                *out++ = 0;
-                                *out++ = 0;
-                            }
-                        }
-                    }
-                }
-            }
+            case GX_TF_I8:
+                rlgxSwizzleI8(dst, data, width, height, paddedW, paddedH);
+                break;
+            case GX_TF_IA8:
+                rlgxSwizzleIA8(dst, data, width, height, paddedW, paddedH);
+                break;
+            case GX_TF_RGB565:
+                rlgxSwizzleRGB565(dst, data, width, height, paddedW, paddedH);
+                break;
+            case GX_TF_RGB5A3:
+                rlgxSwizzleRGB5A3(dst, data, width, height, paddedW, paddedH, format);
+                break;
+            case GX_TF_RGBA8:
+                rlgxSwizzleRGBA8(dst, data, width, height, paddedW, paddedH, format);
+                break;
+            default:
+                break;
         }
-        else
-        {
-            int bpp = (format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8) ? 3 : 4;
-            u8* out = dst;
-            for (int y = 0; y < paddedH; y += 4)
-            {
-                for (int x = 0; x < paddedW; x += 4)
-                {
-                    for (int ty = 0; ty < 4; ty++)
-                    {
-                        for (int tx = 0; tx < 4; tx++)
-                        {
-                            int px = x + tx;
-                            int py = y + ty;
-                            if (px < width && py < height)
-                            {
-                                int sidx = (py * width + px) * bpp;
-                                *out++ = (bpp == 4) ? src[sidx + 3] : 255;  // A
-                                *out++ = src[sidx + 0];                     // R
-                            }
-                            else
-                            {
-                                *out++ = 0;
-                                *out++ = 0;
-                            }
-                        }
-                    }
-                    for (int ty = 0; ty < 4; ty++)
-                    {
-                        for (int tx = 0; tx < 4; tx++)
-                        {
-                            int px = x + tx;
-                            int py = y + ty;
-                            if (px < width && py < height)
-                            {
-                                int sidx = (py * width + px) * bpp;
-                                *out++ = src[sidx + 1];  // G
-                                *out++ = src[sidx + 2];  // B
-                            }
-                            else
-                            {
-                                *out++ = 0;
-                                *out++ = 0;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    }
+    else
+    {
+        memset(dst, 0, bufSize);
     }
 
     DCFlushRange(dst, bufSize);
