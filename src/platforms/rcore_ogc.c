@@ -78,18 +78,33 @@
 //----------------------------------------------------------------------------------
 // Types and Structures Definition
 //----------------------------------------------------------------------------------
+typedef enum
+{
+    OGC_PAD_NONE = 0,
+    OGC_PAD_GC,
+    OGC_PAD_WII
+} OgcPadSource;
+
 typedef struct
 {
-    GXRModeObj* videoMode;    // Video mode object
-    void* xfb[2];             // Framebuffers (double buffering)
-    u32 xfbIndex;             // Framebuffer index
-    double rumbleEndTime[4];  // Rumble end times for each controller
-    bool initialized;         // Platform initialized flag
+    GXRModeObj* videoMode;       // Video mode object
+    void* xfb[2];                // Framebuffers (double buffering)
+    u32 xfbIndex;                // Framebuffer index
+    bool initialized;            // Platform initialized flag
+
+    // Input
+    double rumbleEndTime[4];     // Rumble end times for each controller
+    OgcPadSource padSource[4];   // Active input source per gamepad slot
+    bool gcPadEnabled;           // Enable GameCube controller input
+    bool wiiPadEnabled;          // Enable Wii Remote / Nunchuk / Classic input (Wii only)
+    bool preferWiiPad;           // Prefer Wii pad over GC pad when both are on the same slot
+    bool irMouseEnabled;         // Map Wiimote 0 IR pointer to Mouse (Wii only)
+    bool inputConfigSet;         // True if input options were explicitly initialized
 
     // FS
-    bool fatMounted;          // FAT filesystem mounted flag
-    bool dvdMounted;          // DVD filesystem mounted flag
-    char storageRoot[32];     // Storage root path (e.g., "sd:/", "dvd:/", "/")
+    bool fatMounted;             // FAT filesystem mounted flag
+    bool dvdMounted;             // DVD filesystem mounted flag
+    char storageRoot[32];        // Storage root path (e.g., "sd:/", "dvd:/", "/")
 } PlatformData;
 
 typedef enum
@@ -415,11 +430,146 @@ void OpenURL(const char* url)
 // Module Functions Definition: Inputs
 //----------------------------------------------------------------------------------
 
-// Set internal gamepad mappings
+static void InitInputDefaults(void)
+{
+    if (platform.inputConfigSet) return;
+
+    platform.gcPadEnabled = true;
+#if defined(HW_RVL)
+    platform.wiiPadEnabled = true;
+    platform.preferWiiPad = false;
+    platform.irMouseEnabled = true;
+#else
+    platform.wiiPadEnabled = false;
+    platform.preferWiiPad = false;
+    platform.irMouseEnabled = false;
+#endif
+    platform.inputConfigSet = true;
+}
+
+static void StopSlotRumble(int slot)
+{
+    if ((slot < 0) || (slot >= 4)) return;
+
+    if (platform.padSource[slot] == OGC_PAD_GC)
+    {
+        PAD_ControlMotor(slot, PAD_MOTOR_STOP);
+    }
+#if defined(HW_RVL)
+    else if (platform.padSource[slot] == OGC_PAD_WII)
+    {
+        WPAD_Rumble(slot, 0);
+    }
+#endif
+    platform.rumbleEndTime[slot] = 0.0;
+}
+
+// Set internal gamepad mappings / OGC input configuration directives:
+//   "ogc:wpad_only"    -> Disable GameCube pads, enable Wii pads (Wii only)
+//   "ogc:gcpad_only"   -> Enable GameCube pads, disable Wii pads
+//   "ogc:gcpad=0|1"    -> Disable/enable GameCube pads
+//   "ogc:wpad=0|1"     -> Disable/enable Wii pads (Wii only)
+//   "ogc:prefer_wpad"  -> Prefer Wii pad when both GC and Wii pad exist on the same slot
+//   "ogc:prefer_gcpad" -> Prefer GameCube pad when both exist on the same slot (default)
+//   "ogc:ir_mouse=0|1" -> Disable/enable Wiimote 0 IR pointer mapped to Mouse (Wii only)
 int SetGamepadMappings(const char* mappings)
 {
-    TRACELOG(LOG_WARNING, "SetGamepadMappings() not implemented on target platform");
-    return 0;
+    if (mappings == NULL) return 0;
+
+    InitInputDefaults();
+    int matched = 0;
+
+    if (strstr(mappings, "ogc:wpad_only") != NULL)
+    {
+#if defined(HW_RVL)
+        platform.gcPadEnabled = false;
+        platform.wiiPadEnabled = true;
+        platform.preferWiiPad = true;
+        matched = 1;
+#else
+        TRACELOG(LOG_WARNING, "INPUT: ogc:wpad_only ignored on GameCube");
+#endif
+    }
+    if (strstr(mappings, "ogc:gcpad_only") != NULL)
+    {
+        platform.gcPadEnabled = true;
+        platform.wiiPadEnabled = false;
+        platform.preferWiiPad = false;
+        matched = 1;
+    }
+    if (strstr(mappings, "ogc:gcpad=0") != NULL)
+    {
+        platform.gcPadEnabled = false;
+        matched = 1;
+    }
+    if (strstr(mappings, "ogc:gcpad=1") != NULL)
+    {
+        platform.gcPadEnabled = true;
+        matched = 1;
+    }
+    if (strstr(mappings, "ogc:wpad=0") != NULL)
+    {
+        platform.wiiPadEnabled = false;
+        matched = 1;
+    }
+    if (strstr(mappings, "ogc:wpad=1") != NULL)
+    {
+#if defined(HW_RVL)
+        platform.wiiPadEnabled = true;
+        matched = 1;
+#else
+        TRACELOG(LOG_WARNING, "INPUT: ogc:wpad=1 ignored on GameCube");
+#endif
+    }
+    if (strstr(mappings, "ogc:prefer_wpad") != NULL)
+    {
+#if defined(HW_RVL)
+        platform.preferWiiPad = true;
+        matched = 1;
+#endif
+    }
+    if (strstr(mappings, "ogc:prefer_gcpad") != NULL)
+    {
+        platform.preferWiiPad = false;
+        matched = 1;
+    }
+    if (strstr(mappings, "ogc:ir_mouse=0") != NULL)
+    {
+        platform.irMouseEnabled = false;
+        matched = 1;
+    }
+    if (strstr(mappings, "ogc:ir_mouse=1") != NULL)
+    {
+#if defined(HW_RVL)
+        platform.irMouseEnabled = true;
+        matched = 1;
+#endif
+    }
+
+    if (matched)
+    {
+        if (!platform.gcPadEnabled)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (platform.padSource[i] == OGC_PAD_GC) StopSlotRumble(i);
+            }
+        }
+#if defined(HW_RVL)
+        if (!platform.wiiPadEnabled)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (platform.padSource[i] == OGC_PAD_WII) StopSlotRumble(i);
+            }
+        }
+#endif
+        TRACELOG(LOG_INFO, "INPUT: OGC config updated (gcpad=%d wpad=%d preferWii=%d irMouse=%d)",
+                 platform.gcPadEnabled, platform.wiiPadEnabled, platform.preferWiiPad,
+                 platform.irMouseEnabled);
+    }
+
+    return matched;
 }
 
 // Set gamepad vibration
@@ -427,17 +577,22 @@ void SetGamepadVibration(int gamepad, float leftMotor, float rightMotor, float d
 {
     if ((gamepad < 0) || (gamepad >= 4) || !CORE.Input.Gamepad.ready[gamepad]) return;
 
-    if (((leftMotor > 0.0f) || (rightMotor > 0.0f)) && (duration > 0.0f))
+    bool enable = ((leftMotor > 0.0f) || (rightMotor > 0.0f)) && (duration > 0.0f);
+
+    if (platform.padSource[gamepad] == OGC_PAD_GC)
     {
-        PAD_ControlMotor(gamepad, PAD_MOTOR_RUMBLE);
-        platform.rumbleEndTime[gamepad] = GetTime() + (double)duration;
+        PAD_ControlMotor(gamepad, enable ? PAD_MOTOR_RUMBLE : PAD_MOTOR_STOP);
+        platform.rumbleEndTime[gamepad] = enable ? (GetTime() + (double)duration) : 0.0;
     }
-    else
+#if defined(HW_RVL)
+    else if (platform.padSource[gamepad] == OGC_PAD_WII)
     {
-        PAD_ControlMotor(gamepad, PAD_MOTOR_STOP);
-        platform.rumbleEndTime[gamepad] = 0.0;
+        WPAD_Rumble(gamepad, enable ? 1 : 0);
+        platform.rumbleEndTime[gamepad] = enable ? (GetTime() + (double)duration) : 0.0;
     }
+#endif
 }
+
 // Set mouse position XY
 void SetMousePosition(int x, int y)
 {
@@ -462,6 +617,26 @@ static float NormalizePadStick(s8 value)
     return (value < 0) ? ((float)value / 128.0f) : ((float)value / 127.0f);
 }
 
+#if defined(HW_RVL)
+static float NormalizeWpadAxis(u8 pos, u8 center, u8 minVal, u8 maxVal)
+{
+    float v = 0.0f;
+    if (pos > center)
+    {
+        float range = (float)(maxVal - center);
+        v = (range > 0.0f) ? ((float)(pos - center) / range) : 0.0f;
+    }
+    else if (pos < center)
+    {
+        float range = (float)(center - minVal);
+        v = (range > 0.0f) ? -((float)(center - pos) / range) : 0.0f;
+    }
+    if (v > 1.0f) v = 1.0f;
+    if (v < -1.0f) v = -1.0f;
+    return v;
+}
+#endif
+
 static void UpdatePadButton(int gamepad, int button, bool pressed)
 {
     CORE.Input.Gamepad.currentButtonState[gamepad][button] = pressed ? 1 : 0;
@@ -471,6 +646,160 @@ static void UpdatePadButton(int gamepad, int button, bool pressed)
         CORE.Input.Gamepad.lastButtonPressed = button;
     }
 }
+
+static void ResetGamepadAxes(int slot)
+{
+    for (int a = 0; a < 4; a++) CORE.Input.Gamepad.axisState[slot][a] = 0.0f;
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
+}
+
+static void PollGameCubePad(int slot)
+{
+    snprintf(CORE.Input.Gamepad.name[slot], sizeof(CORE.Input.Gamepad.name[slot]),
+             "GameCube Controller %d", slot + 1);
+    CORE.Input.Gamepad.axisCount[slot] = 6;
+
+    u16 held = PAD_ButtonsHeld(slot);
+
+    UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_UP, (held & PAD_BUTTON_UP) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_RIGHT, (held & PAD_BUTTON_RIGHT) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_DOWN, (held & PAD_BUTTON_DOWN) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_LEFT, (held & PAD_BUTTON_LEFT) != 0);
+
+    UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, (held & PAD_BUTTON_A) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, (held & PAD_BUTTON_B) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_LEFT, (held & PAD_BUTTON_X) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_UP, (held & PAD_BUTTON_Y) != 0);
+
+    UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_TRIGGER_2, (held & PAD_TRIGGER_L) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_TRIGGER_2, (held & PAD_TRIGGER_R) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_TRIGGER_1, (held & PAD_TRIGGER_Z) != 0);
+    UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_RIGHT, (held & PAD_BUTTON_START) != 0);
+
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_X] = NormalizePadStick(PAD_StickX(slot));
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_Y] = -NormalizePadStick(PAD_StickY(slot));
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_X] =
+        NormalizePadStick(PAD_SubStickX(slot));
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_Y] =
+        -NormalizePadStick(PAD_SubStickY(slot));
+
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_TRIGGER] =
+        ((float)PAD_TriggerL(slot) / 127.5f) - 1.0f;
+    CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_TRIGGER] =
+        ((float)PAD_TriggerR(slot) / 127.5f) - 1.0f;
+}
+
+#if defined(HW_RVL)
+static void PollWiiPad(int slot)
+{
+    WPADData* wd = WPAD_Data(slot);
+    if (wd == NULL)
+    {
+        ResetGamepadAxes(slot);
+        return;
+    }
+
+    u32 held = wd->btns_h;
+    ResetGamepadAxes(slot);
+    CORE.Input.Gamepad.axisCount[slot] = 6;
+
+    if (wd->exp.type == WPAD_EXP_CLASSIC)
+    {
+        snprintf(CORE.Input.Gamepad.name[slot], sizeof(CORE.Input.Gamepad.name[slot]),
+                 "Wii Classic Controller %d", slot + 1);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_UP, (held & WPAD_CLASSIC_BUTTON_UP) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
+                        (held & WPAD_CLASSIC_BUTTON_RIGHT) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_DOWN,
+                        (held & WPAD_CLASSIC_BUTTON_DOWN) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_LEFT,
+                        (held & WPAD_CLASSIC_BUTTON_LEFT) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, (held & WPAD_CLASSIC_BUTTON_B) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, (held & WPAD_CLASSIC_BUTTON_A) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_LEFT, (held & WPAD_CLASSIC_BUTTON_Y) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_UP, (held & WPAD_CLASSIC_BUTTON_X) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_TRIGGER_1,
+                        (held & WPAD_CLASSIC_BUTTON_FULL_L) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_TRIGGER_2, (held & WPAD_CLASSIC_BUTTON_ZL) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
+                        (held & WPAD_CLASSIC_BUTTON_FULL_R) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_TRIGGER_2, (held & WPAD_CLASSIC_BUTTON_ZR) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_LEFT, (held & WPAD_CLASSIC_BUTTON_MINUS) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE, (held & WPAD_CLASSIC_BUTTON_HOME) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_RIGHT, (held & WPAD_CLASSIC_BUTTON_PLUS) != 0);
+
+        joystick_t ljs = wd->exp.classic.ljs;
+        joystick_t rjs = wd->exp.classic.rjs;
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_X] =
+            NormalizeWpadAxis(ljs.pos.x, ljs.center.x, ljs.min.x, ljs.max.x);
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_Y] =
+            -NormalizeWpadAxis(ljs.pos.y, ljs.center.y, ljs.min.y, ljs.max.y);
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_X] =
+            NormalizeWpadAxis(rjs.pos.x, rjs.center.x, rjs.min.x, rjs.max.x);
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_Y] =
+            -NormalizeWpadAxis(rjs.pos.y, rjs.center.y, rjs.min.y, rjs.max.y);
+
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_TRIGGER] =
+            (wd->exp.classic.l_shoulder * 2.0f) - 1.0f;
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_RIGHT_TRIGGER] =
+            (wd->exp.classic.r_shoulder * 2.0f) - 1.0f;
+    }
+    else if (wd->exp.type == WPAD_EXP_NUNCHUK)
+    {
+        snprintf(CORE.Input.Gamepad.name[slot], sizeof(CORE.Input.Gamepad.name[slot]),
+                 "Wii Remote + Nunchuk %d", slot + 1);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_UP, (held & WPAD_BUTTON_UP) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_RIGHT, (held & WPAD_BUTTON_RIGHT) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_DOWN, (held & WPAD_BUTTON_DOWN) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_LEFT, (held & WPAD_BUTTON_LEFT) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, (held & WPAD_BUTTON_A) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, (held & WPAD_BUTTON_B) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_LEFT, (held & WPAD_BUTTON_1) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_UP, (held & WPAD_BUTTON_2) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_TRIGGER_1, (held & WPAD_NUNCHUK_BUTTON_C) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_TRIGGER_2, (held & WPAD_NUNCHUK_BUTTON_Z) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_LEFT, (held & WPAD_BUTTON_MINUS) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE, (held & WPAD_BUTTON_HOME) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_RIGHT, (held & WPAD_BUTTON_PLUS) != 0);
+
+        joystick_t js = wd->exp.nunchuk.js;
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_X] =
+            NormalizeWpadAxis(js.pos.x, js.center.x, js.min.x, js.max.x);
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_Y] =
+            -NormalizeWpadAxis(js.pos.y, js.center.y, js.min.y, js.max.y);
+        CORE.Input.Gamepad.axisState[slot][GAMEPAD_AXIS_LEFT_TRIGGER] =
+            (held & WPAD_NUNCHUK_BUTTON_Z) ? 1.0f : -1.0f;
+    }
+    else
+    {
+        snprintf(CORE.Input.Gamepad.name[slot], sizeof(CORE.Input.Gamepad.name[slot]),
+                 "Wii Remote %d", slot + 1);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_UP, (held & WPAD_BUTTON_UP) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_RIGHT, (held & WPAD_BUTTON_RIGHT) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_DOWN, (held & WPAD_BUTTON_DOWN) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_LEFT_FACE_LEFT, (held & WPAD_BUTTON_LEFT) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, (held & WPAD_BUTTON_A) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, (held & WPAD_BUTTON_B) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_LEFT, (held & WPAD_BUTTON_1) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_RIGHT_FACE_UP, (held & WPAD_BUTTON_2) != 0);
+
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_LEFT, (held & WPAD_BUTTON_MINUS) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE, (held & WPAD_BUTTON_HOME) != 0);
+        UpdatePadButton(slot, GAMEPAD_BUTTON_MIDDLE_RIGHT, (held & WPAD_BUTTON_PLUS) != 0);
+    }
+}
+#endif
 
 // Register all input events
 void PollInputEvents(void)
@@ -482,9 +811,15 @@ void PollInputEvents(void)
 
     CORE.Input.Gamepad.lastButtonPressed = GAMEPAD_BUTTON_UNKNOWN;
 
-    u32 connected = PAD_ScanPads();
-    double now = GetTime();
+    u32 gcConnected = platform.gcPadEnabled ? PAD_ScanPads() : 0;
+#if defined(HW_RVL)
+    if (platform.wiiPadEnabled || platform.irMouseEnabled)
+    {
+        WPAD_ScanPads();
+    }
+#endif
 
+    double now = GetTime();
     int maxPads = (MAX_GAMEPADS < 4) ? MAX_GAMEPADS : 4;
 
     for (int i = 0; i < maxPads; i++)
@@ -496,58 +831,57 @@ void PollInputEvents(void)
             CORE.Input.Gamepad.currentButtonState[i][b] = 0;
         }
 
-        // Apagar vibración si se cumplió la duración
+        // Stop timed rumble if expired
         if ((platform.rumbleEndTime[i] > 0.0) && (now >= platform.rumbleEndTime[i]))
         {
-            PAD_ControlMotor(i, PAD_MOTOR_STOP);
-            platform.rumbleEndTime[i] = 0.0;
+            StopSlotRumble(i);
         }
 
-        bool isReady = (connected & (1u << i)) != 0;
-        CORE.Input.Gamepad.ready[i] = isReady;
-
-        if (!isReady)
+        bool gcReady = platform.gcPadEnabled && ((gcConnected & (1u << i)) != 0);
+        bool wiiReady = false;
+#if defined(HW_RVL)
+        if (platform.wiiPadEnabled)
         {
-            for (int a = 0; a < 4; a++) CORE.Input.Gamepad.axisState[i][a] = 0.0f;
-            CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
-            CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
-            continue;
+            u32 expType = WPAD_EXP_NONE;
+            wiiReady = (WPAD_Probe(i, &expType) == WPAD_ERR_NONE);
         }
+#endif
 
-        if (CORE.Input.Gamepad.name[i][0] == '\0')
+        OgcPadSource newSource = OGC_PAD_NONE;
+        if (platform.preferWiiPad)
         {
-            snprintf(CORE.Input.Gamepad.name[i], sizeof(CORE.Input.Gamepad.name[i]),
-                     "GameCube Controller %d", i + 1);
+            if (wiiReady) newSource = OGC_PAD_WII;
+            else if (gcReady) newSource = OGC_PAD_GC;
         }
-        CORE.Input.Gamepad.axisCount[i] = 6;
+        else
+        {
+            if (gcReady) newSource = OGC_PAD_GC;
+            else if (wiiReady) newSource = OGC_PAD_WII;
+        }
 
-        u16 held = PAD_ButtonsHeld(i);
+        if (newSource != platform.padSource[i])
+        {
+            StopSlotRumble(i);
+            platform.padSource[i] = newSource;
+        }
 
-        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_UP, (held & PAD_BUTTON_UP) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_RIGHT, (held & PAD_BUTTON_RIGHT) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_DOWN, (held & PAD_BUTTON_DOWN) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_FACE_LEFT, (held & PAD_BUTTON_LEFT) != 0);
+        CORE.Input.Gamepad.ready[i] = (newSource != OGC_PAD_NONE);
 
-        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, (held & PAD_BUTTON_A) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, (held & PAD_BUTTON_B) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_LEFT, (held & PAD_BUTTON_X) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_FACE_UP, (held & PAD_BUTTON_Y) != 0);
-
-        UpdatePadButton(i, GAMEPAD_BUTTON_LEFT_TRIGGER_2, (held & PAD_TRIGGER_L) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_TRIGGER_2, (held & PAD_TRIGGER_R) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_RIGHT_TRIGGER_1, (held & PAD_TRIGGER_Z) != 0);
-        UpdatePadButton(i, GAMEPAD_BUTTON_MIDDLE_RIGHT, (held & PAD_BUTTON_START) != 0);
-
-        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_X] = NormalizePadStick(PAD_StickX(i));
-        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_Y] = -NormalizePadStick(PAD_StickY(i));
-        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_X] = NormalizePadStick(PAD_SubStickX(i));
-        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_Y] =
-            -NormalizePadStick(PAD_SubStickY(i));
-
-        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] =
-            ((float)PAD_TriggerL(i) / 127.5f) - 1.0f;
-        CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] =
-            ((float)PAD_TriggerR(i) / 127.5f) - 1.0f;
+        if (newSource == OGC_PAD_GC)
+        {
+            PollGameCubePad(i);
+        }
+#if defined(HW_RVL)
+        else if (newSource == OGC_PAD_WII)
+        {
+            PollWiiPad(i);
+        }
+#endif
+        else
+        {
+            CORE.Input.Gamepad.name[i][0] = '\0';
+            ResetGamepadAxes(i);
+        }
     }
 
 #if defined(HW_RVL)
@@ -557,33 +891,41 @@ void PollInputEvents(void)
         CORE.Input.Mouse.previousButtonState[i] = CORE.Input.Mouse.currentButtonState[i];
     }
 
-    WPAD_ScanPads();
-
-    ir_t ir;
-    WPAD_IR(WPAD_CHAN_0, &ir);
-
-    if (ir.valid)
+    if (platform.irMouseEnabled)
     {
-        CORE.Input.Mouse.currentPosition.x = ir.x;
-        CORE.Input.Mouse.currentPosition.y = ir.y;
-        CORE.Input.Mouse.cursorOnScreen = true;
+        ir_t ir;
+        WPAD_IR(WPAD_CHAN_0, &ir);
+
+        if (ir.valid)
+        {
+            CORE.Input.Mouse.currentPosition.x = ir.x;
+            CORE.Input.Mouse.currentPosition.y = ir.y;
+            CORE.Input.Mouse.cursorOnScreen = true;
+        }
+        else
+        {
+            CORE.Input.Mouse.cursorOnScreen = false;
+        }
+
+        u32 held = WPAD_ButtonsHeld(WPAD_CHAN_0);
+        CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_LEFT]   = (held & WPAD_BUTTON_A) ? 1 : 0;
+        CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_RIGHT]  = (held & WPAD_BUTTON_B) ? 1 : 0;
+        CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_MIDDLE] = (held & WPAD_BUTTON_1) ? 1 : 0;
     }
     else
     {
         CORE.Input.Mouse.cursorOnScreen = false;
+        for (int i = 0; i < MAX_MOUSE_BUTTONS; i++)
+        {
+            CORE.Input.Mouse.currentButtonState[i] = 0;
+        }
     }
-
-    u32 held = WPAD_ButtonsHeld(WPAD_CHAN_0);
-    CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_LEFT]   = (held & WPAD_BUTTON_A) ? 1 : 0;
-    CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_RIGHT]  = (held & WPAD_BUTTON_B) ? 1 : 0;
-    CORE.Input.Mouse.currentButtonState[MOUSE_BUTTON_MIDDLE] = (held & WPAD_BUTTON_1) ? 1 : 0;
 #endif
 
     if (ogcExitAction != OGC_EXIT_NONE)
     {
         CORE.Window.shouldClose = true;
     }
-    // TODO: Implement input
 }
 
 static void OnResetPressed(u32 irq, void* ctx)
@@ -722,6 +1064,7 @@ int InitPlatform(void)
     TRACELOG(LOG_INFO, "PLATFORM: NINTENDO_GAMECUBE: Initialized successfully");
 #endif
 
+    InitInputDefaults();
     PAD_Init();
 
     for (int i = 0; i < MAX_GAMEPADS; i++)
@@ -730,12 +1073,16 @@ int InitPlatform(void)
         CORE.Input.Gamepad.axisCount[i] = 6;
         CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_LEFT_TRIGGER] = -1.0f;
         CORE.Input.Gamepad.axisState[i][GAMEPAD_AXIS_RIGHT_TRIGGER] = -1.0f;
+        if (i < 4) platform.padSource[i] = OGC_PAD_NONE;
     }
 
 #if defined(HW_RVL)
     WPAD_Init();
-    WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
-    WPAD_SetVRes(WPAD_CHAN_0, CORE.Window.screen.width, CORE.Window.screen.height);
+    WPAD_SetDataFormat(WPAD_CHAN_ALL, WPAD_FMT_BTNS_ACC_IR);
+    for (int i = 0; i < 4; i++)
+    {
+        WPAD_SetVRes(i, CORE.Window.screen.width, CORE.Window.screen.height);
+    }
 #endif
 
     return 0;
@@ -746,7 +1093,13 @@ void ClosePlatform(void)
 {
     CloseStorage();
 
-    for (int i = 0; i < 4; i++) PAD_ControlMotor(i, PAD_MOTOR_STOP);
+    for (int i = 0; i < 4; i++)
+    {
+        PAD_ControlMotor(i, PAD_MOTOR_STOP);
+#if defined(HW_RVL)
+        WPAD_Rumble(i, 0);
+#endif
+    }
 
     if (ogcExitAction == OGC_EXIT_POWEROFF)
     {
