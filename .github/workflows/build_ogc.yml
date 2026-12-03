@@ -1,0 +1,81 @@
+name: Build Nintendo Wii & GameCube (OGC)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'CMakeOptions.txt'
+      - 'CMakePresets.json'
+      - '.github/workflows/build_ogc.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'CMakeOptions.txt'
+      - 'CMakePresets.json'
+      - '.github/workflows/build_ogc.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ogc:
+    name: Build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: wii
+            preset: wii
+            bin_dir: tests/bin/wii
+            build_dir: build-wii
+          - name: gamecube
+            preset: gamecube
+            bin_dir: tests/bin/gc
+            build_dir: build-gc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify devkitPPC & CMake environment
+        run: |
+          echo "DEVKITPRO=${DEVKITPRO}"
+          cmake --version
+          ${DEVKITPRO}/devkitPPC/bin/powerpc-eabi-gcc --version
+
+      - name: Configure (${{ matrix.name }})
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build library and tests (${{ matrix.name }})
+        run: cmake --build --preset ${{ matrix.preset }} -j$(nproc)
+
+      - name: List generated .dol binaries
+        run: ls -lh ${{ matrix.bin_dir }}/*.dol
+
+      - name: Upload .dol examples/tests artifact (${{ matrix.name }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: raylib-${{ matrix.name }}-examples
+          path: ${{ matrix.bin_dir }}/*.dol
+          if-no-files-found: error
+
+      - name: Upload libraylib.a artifact (${{ matrix.name }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: raylib-${{ matrix.name }}-lib
+          path: |
+            ${{ matrix.build_dir }}/raylib/libraylib.a
+            src/raylib.h
+            src/raymath.h
+            src/rlgl.h
+          if-no-files-found: error
