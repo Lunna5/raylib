@@ -38,6 +38,7 @@
 #endif
 
 // Public GX helper declarations (if needed by rcore_ogc.c) can go here
+void rlgxSetVideoMode(void* mode);
 
 #endif  // RLGX_H
 
@@ -172,6 +173,14 @@ static RlgxFramebuffer* rlgxGetFbo(unsigned int id)
 
 static void* rlgxFifoBuffer = NULL;
 static GXColor rlgxClearColor = {0, 0, 0, 255};
+static GXRModeObj* rlgxVideoMode = NULL;
+
+void rlgxSetVideoMode(void* mode) { rlgxVideoMode = (GXRModeObj*)mode; }
+
+static GXRModeObj* rlgxGetVideoMode(void)
+{
+    return (rlgxVideoMode != NULL) ? rlgxVideoMode : VIDEO_GetPreferredMode(NULL);
+}
 
 static RlgxTexture* rlgxGetTexture(unsigned int id)
 {
@@ -793,7 +802,7 @@ void rlDisableFramebuffer(void)
     RLGX.activeFboId = 0;
     RLGX.fboRenderActive = false;
 
-    GXRModeObj* videoMode = VIDEO_GetPreferredMode(NULL);
+    GXRModeObj* videoMode = rlgxGetVideoMode();
     RLGX.fbWidth = (int)videoMode->fbWidth;
     RLGX.fbHeight = (int)videoMode->efbHeight;
     if (RLGX.scissorEnabled)
@@ -1034,7 +1043,7 @@ void rlglInit(int width, int height)
     DCFlushRange(rlgxFifoBuffer, RLGX_FIFO_SIZE);
     GX_Init(rlgxFifoBuffer, RLGX_FIFO_SIZE);
 
-    GXRModeObj* videoMode = VIDEO_GetPreferredMode(NULL);
+    GXRModeObj* videoMode = rlgxGetVideoMode();
 
     GX_SetCopyClear(rlgxClearColor, GX_MAX_Z24);
     GX_SetViewport(0.0f, 0.0f, (f32)videoMode->fbWidth, (f32)videoMode->efbHeight, 0.0f, 1.0f);

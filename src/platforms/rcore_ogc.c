@@ -94,7 +94,8 @@ typedef enum
 
 typedef struct
 {
-    GXRModeObj* videoMode;       // Video mode object
+    GXRModeObj videoModeData;    // Local mutable copy of preferred video mode
+    GXRModeObj* videoMode;       // Pointer to active video mode object
     void* xfb[2];                // Framebuffers (double buffering)
     u32 xfbIndex;                // Framebuffer index
     bool initialized;            // Platform initialized flag
@@ -1000,7 +1001,38 @@ int InitPlatform(void)
     FLAG_SET(CORE.Window.flags, FLAG_FULLSCREEN_MODE);
 
     VIDEO_Init();
-    platform.videoMode = VIDEO_GetPreferredMode(NULL);
+    platform.videoModeData = *VIDEO_GetPreferredMode(NULL);
+    platform.videoMode = &platform.videoModeData;
+
+#if defined(HW_RVL)
+    if (CONF_GetAspectRatio() == CONF_ASPECT_16_9)
+    {
+        platform.videoMode->viWidth = 678;
+    }
+    else
+    {
+        platform.videoMode->viWidth = 672;
+    }
+
+    int xOrigin = (VI_MAX_WIDTH_NTSC - platform.videoMode->viWidth) / 2;
+    s8 hOffset = 0;
+    if (CONF_GetDisplayOffsetH(&hOffset) >= 0) xOrigin += hOffset;
+    if (xOrigin < 0) xOrigin = 0;
+    if (xOrigin > (VI_MAX_WIDTH_NTSC - platform.videoMode->viWidth))
+        xOrigin = VI_MAX_WIDTH_NTSC - platform.videoMode->viWidth;
+    platform.videoMode->viXOrigin = (u16)xOrigin;
+#endif
+
+    // Leave a safe vertical overscan margin on scaled PAL 576i modes (480 -> 544 instead of 574)
+    if ((platform.videoMode->xfbHeight >= 570) && (platform.videoMode->efbHeight == 480))
+    {
+        platform.videoMode->xfbHeight = 544;
+        platform.videoMode->viHeight = 544;
+        platform.videoMode->viYOrigin = (VI_MAX_HEIGHT_PAL - 544) / 2;
+    }
+
+    rlgxSetVideoMode(platform.videoMode);
+
     platform.xfb[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(platform.videoMode));
     platform.xfb[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(platform.videoMode));
     VIDEO_ClearFrameBuffer(platform.videoMode, platform.xfb[0], COLOR_BLACK);
@@ -1038,22 +1070,13 @@ int InitPlatform(void)
     TRACELOG(LOG_INFO, "    > Viewport offsets: %i, %i", CORE.Window.renderOffset.x,
              CORE.Window.renderOffset.y);
 
-    // TODO: Initialize input events system
-    // It could imply keyboard, mouse, gamepad, touch...
-    // Depending on the platform libraries/SDK it could use a callback mechanism
-    // For system events and inputs evens polling on a per-frame basis, use
-    // PollInputEvents()
-    //----------------------------------------------------------------------------
-    // ...
-    //----------------------------------------------------------------------------
-
     //----------------------------------------------------------------------------
     CORE.Time.base = gettime();
     InitTimer();
     //----------------------------------------------------------------------------
 
     InitStorage();
-    // TODO: Initialize storage system
+
     //----------------------------------------------------------------------------
     CORE.Storage.basePath = GetWorkingDirectory();
     //----------------------------------------------------------------------------
