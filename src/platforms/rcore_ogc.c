@@ -7,35 +7,42 @@
  *       - Nintendo GameCube (HW_DOL)
  *
  *   LIMITATIONS:
- *       - Input polling is not yet implemented (PollInputEvents only checks Reset/Power exit state)
- *       - Storage/filesystem initialization (SD/USB/DVD) is not yet implemented
  *       - Single fullscreen output using VIDEO_GetPreferredMode(NULL); desktop window management,
  *         clipboard, cursor styles, and OpenURL() are not available
  *       - Monitor query functions (width, height, refresh rate) currently return stub values
  *       - SwapScreenBuffer() is always VSync-locked via VIDEO_WaitVSync()
+ *       - DVD/ISO filesystem mounting (dvd:/) is not yet implemented (reserved in InitStorage)
  *
  *   POSSIBLE IMPROVEMENTS:
- *       - Implement controller/input polling (PAD for GameCube, WPAD/IR/extensions for Wii)
- *       - Implement gamepad vibration support (PAD_ControlMotor / WPAD_Rumble)
- *       - Initialize filesystem access (e.g. libfat for SD/USB) in InitPlatform()
+ *       - Mount DVD/ISO9660 filesystem (dvd:/) alongside FAT in InitStorage() for retail/ISO builds
  *       - Return actual VI dimensions and refresh rate from GetMonitor*() using platform.videoMode
+ *       - Optional virtual stick cursor for Mouse emulation on GameCube
  *
  *   ADDITIONAL NOTES:
- *       - TRACELOG() function is located in raylib [utils] module
+ *       - TRACELOG() function is located in raylib [utils] module (routed to SYS_Report on OGC)
  *       - Uses double-buffered uncached XFB (MEM_K0_TO_K1) with GX_CopyDisp() for EFB-to-XFB copy
  *       - High-resolution timing uses the PowerPC Time Base via gettime() and TB_TIMER_CLOCK
+ *       - Input supports up to 4 GameCube controllers (PAD) on both Wii and GameCube, plus up to 4
+ *         Wii Remotes (WPAD) with automatic Nunchuk and Classic Controller detection, timed rumble
+ *         (PAD_ControlMotor / WPAD_Rumble), and Wiimote 0 IR pointer mapped to raylib Mouse on Wii
+ *       - Input behavior can be configured at runtime via SetGamepadMappings() directives:
+ *           "ogc:wpad_only", "ogc:gcpad_only", "ogc:gcpad=0|1", "ogc:wpad=0|1",
+ *           "ogc:prefer_wpad", "ogc:prefer_gcpad", "ogc:ir_mouse=0|1"
+ *       - Storage initializes FAT (SD/USB) via libfat (fatInitDefault) and unmounts cleanly on exit
  *       - Console Reset/Power buttons are captured through libogc callbacks: Power calls
  *         SYS_POWEROFF on Wii; Reset triggers SYS_HOTRESET on GameCube and returns to loader
  *         (e.g. Homebrew Channel) on Wii
  *
  *   CONFIGURATION:
  *       #define HW_RVL
- *           Selects Nintendo Wii paths (Wii Reset callback signature, SYS_SetPowerCallback,
- *           and SYS_POWEROFF). When undefined, compiles for Nintendo GameCube (HW_DOL)
+ *           Selects Nintendo Wii paths (WPAD/IR/extensions, SYS_SetPowerCallback, SYS_POWEROFF).
+ *           When undefined, compiles for Nintendo GameCube (HW_DOL)
  *
  *   DEPENDENCIES:
  *       - devkitPPC (PowerPC EABI toolchain)
- *       - libogc (gccore: VIDEO, GX, SYS; ogc/lwp_watchdog)
+ *       - libogc (gccore: VIDEO, GX, PAD, SYS; ogc/lwp_watchdog)
+ *       - libfat (SD/USB FAT filesystem via devoptab)
+ *       - wiiuse + bte (Wii Remote, Nunchuk, Classic Controller, IR on HW_RVL)
  *
  *
  *   LICENSE: zlib/libpng
