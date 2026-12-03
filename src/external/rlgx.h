@@ -1044,7 +1044,13 @@ void rlglInit(int width, int height)
     GX_SetScissor(0, 0, videoMode->fbWidth, videoMode->efbHeight);
     GX_SetDispCopySrc(0, 0, videoMode->fbWidth, videoMode->efbHeight);
     GX_SetDispCopyDst(videoMode->fbWidth, xfbHeight);
-    GX_SetCopyFilter(videoMode->aa, videoMode->sample_pattern, GX_TRUE, videoMode->vfilter);
+    // Use a sharp 3-tap deflicker filter on interlaced TVs (PAL 576i/528i, NTSC 480i)
+    // and disable vertical filtering completely on progressive (480p) displays
+    bool isInterlaced = ((videoMode->viTVMode & 3) == VI_INTERLACE);
+    u8 sharpDeflicker[7] = {0, 0, 21, 22, 21, 0, 0};
+    GX_SetCopyFilter(videoMode->aa, videoMode->sample_pattern,
+                     isInterlaced ? GX_TRUE : GX_FALSE,
+                     isInterlaced ? sharpDeflicker : videoMode->vfilter);
     GX_SetFieldMode(videoMode->field_rendering,
                     (videoMode->viHeight == 2 * videoMode->xfbHeight) ? GX_ENABLE : GX_DISABLE);
 
