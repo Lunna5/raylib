@@ -20,6 +20,10 @@
 #define RLGX_MAX_BUFFERS 512
 #endif
 
+#ifndef RLGX_MAX_FBOS
+#define RLGX_MAX_FBOS 32
+#endif
+
 #include "raylib.h"
 #ifndef RLGL_H
 #ifdef RLGL_IMPLEMENTATION
@@ -104,6 +108,9 @@ typedef struct RlgxState
     unsigned int activeEboId;
     unsigned int attribVbo[10];
     unsigned int vaoCounter;
+
+    unsigned int activeFboId;
+    bool fboRenderActive;
 } RlgxState;
 
 typedef struct RlgxTexture
@@ -118,6 +125,9 @@ typedef struct RlgxTexture
     u8 wrapT;
     u8 minFilter;
     u8 magFilter;
+    int paddedW;
+    int paddedH;
+    size_t bufSize;
 } RlgxTexture;
 
 static RlgxState RLGX = {0};
@@ -139,6 +149,21 @@ static RlgxBuffer* rlgxGetBuffer(unsigned int id)
     if (id == 0 || id > RLGX_MAX_BUFFERS) return NULL;
     RlgxBuffer* buf = &rlgxBuffers[id - 1];
     return buf->used ? buf : NULL;
+}
+
+typedef struct RlgxFramebuffer
+{
+    bool used;
+    unsigned int colorTexId;
+    unsigned int depthTexId;
+} RlgxFramebuffer;
+
+static RlgxFramebuffer rlgxFbos[RLGX_MAX_FBOS] = {0};
+static RlgxFramebuffer* rlgxGetFbo(unsigned int id)
+{
+    if (id == 0 || id > RLGX_MAX_FBOS) return NULL;
+    RlgxFramebuffer* fb = &rlgxFbos[id - 1];
+    return fb->used ? fb : NULL;
 }
 
 // Now the GPU + CPU can work in parallel, so we can start drawing the next frame while the previous
@@ -731,11 +756,54 @@ void rlDisableShader(void) {}
 //------------------------------------------------------------------------------------
 // Functions Definition - Framebuffer state
 //------------------------------------------------------------------------------------
-void rlEnableFramebuffer(unsigned int id) { (void)id; }
+void rlEnableFramebuffer(unsigned int id)
+{
+    RLGX.activeFboId = id;
+    RlgxFramebuffer* fb = rlgxGetFbo(id);
+    RlgxTexture* tex = (fb != NULL) ? rlgxGetTexture(fb->colorTexId) : NULL;
+    RLGX.fboRenderActive = (tex != NULL);
+    if (tex != NULL)
+    {
+        RLGX.fbWidth = tex->width;
+        RLGX.fbHeight = tex->height;
+        GX_SetScissor(0, 0, (u32)tex->width, (u32)tex->height);
+    }
+}
 
-void rlDisableFramebuffer(void) {}
+void rlDisableFramebuffer(void)
+{
+    if (RLGX.activeFboId > 0 && RLGX.fboRenderActive)
+    {
+        RlgxFramebuffer* fb = rlgxGetFbo(RLGX.activeFboId);
+        RlgxTexture* tex = (fb != NULL) ? rlgxGetTexture(fb->colorTexId) : NULL;
+        if (tex != NULL && tex->data != NULL)
+        {
+            u16 copyW = (u16)(tex->width & ~3);
+            u16 copyH = (u16)(tex->height & ~3);
+            if (copyW > 0 && copyH > 0)
+            {
+                GX_SetTexCopySrc(0, 0, copyW, copyH);
+                GX_SetTexCopyDst(copyW, copyH, tex->gxFormat, GX_FALSE);
+                GX_CopyTex(tex->data, GX_TRUE);
+                GX_PixModeSync();
+                GX_InvalidateTexAll();
+            }
+        }
+    }
+    RLGX.activeFboId = 0;
+    RLGX.fboRenderActive = false;
 
-unsigned int rlGetActiveFramebuffer(void) { return 0; }
+    GXRModeObj* videoMode = VIDEO_GetPreferredMode(NULL);
+    RLGX.fbWidth = (int)videoMode->fbWidth;
+    RLGX.fbHeight = (int)videoMode->efbHeight;
+    if (RLGX.scissorEnabled)
+        GX_SetScissor((u32)RLGX.scissorX, (u32)RLGX.scissorY, (u32)RLGX.scissorW,
+                      (u32)RLGX.scissorH);
+    else
+        GX_SetScissor(0, 0, (u32)RLGX.fbWidth, (u32)RLGX.fbHeight);
+}
+
+unsigned int rlGetActiveFramebuffer(void) { return RLGX.activeFboId; }
 
 void rlActiveDrawBuffers(int count) { (void)count; }
 
@@ -888,7 +956,41 @@ void rlClearColor(unsigned char r, unsigned char g, unsigned char b, unsigned ch
     GX_SetCopyClear(rlgxClearColor, GX_MAX_Z24);
 }
 
-void rlClearScreenBuffers(void) {}
+void rlClearScreenBuffers(void)
+{
+    if (!RLGX.fboRenderActive) return;
+    Mtx44 ortho;
+    guOrtho(ortho, 0.0f, (f32)RLGX.fbHeight, 0.0f, (f32)RLGX.fbWidth, 0.0f, 1.0f);
+    GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
+    Mtx id;
+    guMtxIdentity(id);
+    GX_LoadPosMtxImm(id, GX_PNMTX0);
+    GX_SetCurrentMtx(GX_PNMTX0);
+    GX_SetZMode(GX_TRUE, GX_ALWAYS, GX_TRUE);
+    GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    GX_SetCullMode(GX_CULL_NONE);
+    GX_ClearVtxDesc();
+    GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+    GX_SetNumTexGens(0);
+    GX_SetNumTevStages(1);
+    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+    GX_Position3f32(0.0f, 0.0f, -1.0f);
+    GX_Color4u8(rlgxClearColor.r, rlgxClearColor.g, rlgxClearColor.b, rlgxClearColor.a);
+    GX_Position3f32((f32)RLGX.fbWidth, 0.0f, -1.0f);
+    GX_Color4u8(rlgxClearColor.r, rlgxClearColor.g, rlgxClearColor.b, rlgxClearColor.a);
+    GX_Position3f32((f32)RLGX.fbWidth, (f32)RLGX.fbHeight, -1.0f);
+    GX_Color4u8(rlgxClearColor.r, rlgxClearColor.g, rlgxClearColor.b, rlgxClearColor.a);
+    GX_Position3f32(0.0f, (f32)RLGX.fbHeight, -1.0f);
+    GX_Color4u8(rlgxClearColor.r, rlgxClearColor.g, rlgxClearColor.b, rlgxClearColor.a);
+    GX_End();
+    rlgxSyncZMode();
+    rlgxSyncBlendMode();
+    rlgxSyncCullMode();
+    rlgxApplyMatrices();
+}
 
 void rlCheckErrors(void) {}
 
@@ -1417,7 +1519,7 @@ static void rlgxApplyMatricesEx(Matrix mv)
     RLGX.modelview = saved;
 }
 
-// Thank you AI im not that smart 
+// Thank you AI im not that smart
 static void rlgxDrawMeshArrays(int offset, int count, const unsigned short* indices)
 {
     if (count <= 0) return;
@@ -1425,7 +1527,7 @@ static void rlgxDrawMeshArrays(int offset, int count, const unsigned short* indi
     if (posBuf == NULL) return;
     RlgxBuffer* texBuf = rlgxGetBuffer(RLGX.attribVbo[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD]);
     RlgxBuffer* clrBuf = rlgxGetBuffer(RLGX.attribVbo[RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR]);
-    RlgxTexture* tex   = (texBuf != NULL) ? rlgxGetTexture(RLGX.boundTextureId) : NULL;
+    RlgxTexture* tex = (texBuf != NULL) ? rlgxGetTexture(RLGX.boundTextureId) : NULL;
     Matrix mv = RLGX.transformRequired ? rlgxMatrixMultiply(RLGX.modelview, RLGX.transform)
                                        : RLGX.modelview;
     rlgxApplyMatricesEx(mv);
@@ -1440,15 +1542,15 @@ static void rlgxDrawMeshArrays(int offset, int count, const unsigned short* indi
     {
         GX_SetArray(GX_VA_CLR0, clrBuf->data, 4);
         GX_SetVtxDesc(GX_VA_CLR0, GX_INDEX16);
-        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
-                       GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE,
+                       GX_AF_NONE);
     }
     else
     {
         GXColor matColor = {RLGX.colorr, RLGX.colorg, RLGX.colorb, RLGX.colora};
         GX_SetChanMatColor(GX_COLOR0A0, matColor);
-        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_REG,
-                       GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_REG, GX_LIGHTNULL, GX_DF_NONE,
+                       GX_AF_NONE);
     }
     if (tex != NULL)
     {
@@ -1480,7 +1582,7 @@ static void rlgxDrawMeshArrays(int offset, int count, const unsigned short* indi
             u16 idx = (indices != NULL) ? indices[base + i] : (u16)(base + i);
             GX_Position1x16(idx);
             if (clrBuf != NULL) GX_Color1x16(idx);
-            if (tex != NULL)    GX_TexCoord1x16(idx);
+            if (tex != NULL) GX_TexCoord1x16(idx);
         }
         GX_End();
         base += chunk;
@@ -1489,15 +1591,12 @@ static void rlgxDrawMeshArrays(int offset, int count, const unsigned short* indi
 
     if (clrBuf == NULL)
     {
-        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX,
-                       GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE,
+                       GX_AF_NONE);
     }
 }
 
-void rlDrawVertexArray(int offset, int count)
-{
-    rlgxDrawMeshArrays(offset, count, NULL);
-}
+void rlDrawVertexArray(int offset, int count) { rlgxDrawMeshArrays(offset, count, NULL); }
 
 void rlDrawVertexArrayElements(int offset, int count, const void* buffer)
 {
@@ -1823,6 +1922,9 @@ unsigned int rlLoadTexture(const void* data, int width, int height, int format, 
     tex->wrapT = GX_CLAMP;
     tex->minFilter = GX_NEAR;
     tex->magFilter = GX_NEAR;
+    tex->paddedH = paddedH;
+    tex->paddedW = paddedW;
+    tex->bufSize = bufSize;
 
     GX_InitTexObj(&tex->obj, tex->data, (u16)width, (u16)height, gxFormat, tex->wrapS, tex->wrapT,
                   GX_FALSE);
@@ -1849,16 +1951,178 @@ unsigned int rlLoadTextureCubemap(const void* data, int size, int format, int mi
     return 0;
 }
 
+static void rlgxReadPixel(const void* data, int idx, int format, u8* r, u8* g, u8* b, u8* a)
+{
+    *r = *g = *b = 0;
+    *a = 255;
+    switch (format)
+    {
+        case RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE:
+        {
+            u8 v = ((const u8*)data)[idx];
+            *r = *g = *b = v;
+            break;
+        }
+        case RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA:
+        {
+            const u8* p = ((const u8*)data) + idx * 2;
+            *r = *g = *b = p[0];
+            *a = p[1];
+            break;
+        }
+        case RL_PIXELFORMAT_UNCOMPRESSED_R5G6B5:
+        {
+            u16 p = ((const u16*)data)[idx];
+            *r = (u8)(((p >> 11) & 0x1F) * 255 / 31);
+            *g = (u8)(((p >> 5) & 0x3F) * 255 / 63);
+            *b = (u8)((p & 0x1F) * 255 / 31);
+            break;
+        }
+        case RL_PIXELFORMAT_UNCOMPRESSED_R5G5B5A1:
+        {
+            u16 p = ((const u16*)data)[idx];
+            *r = (u8)(((p >> 11) & 0x1F) * 255 / 31);
+            *g = (u8)(((p >> 6) & 0x1F) * 255 / 31);
+            *b = (u8)(((p >> 1) & 0x1F) * 255 / 31);
+            *a = (p & 1) ? 255 : 0;
+            break;
+        }
+        case RL_PIXELFORMAT_UNCOMPRESSED_R4G4B4A4:
+        {
+            u16 p = ((const u16*)data)[idx];
+            *r = (u8)(((p >> 12) & 0x0F) * 17);
+            *g = (u8)(((p >> 8) & 0x0F) * 17);
+            *b = (u8)(((p >> 4) & 0x0F) * 17);
+            *a = (u8)((p & 0x0F) * 17);
+            break;
+        }
+        case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8:
+        {
+            const u8* p = ((const u8*)data) + idx * 3;
+            *r = p[0];
+            *g = p[1];
+            *b = p[2];
+            break;
+        }
+        case RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8:
+        {
+            const u8* p = ((const u8*)data) + idx * 4;
+            *r = p[0];
+            *g = p[1];
+            *b = p[2];
+            *a = p[3];
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+static void rlgxWriteTexel(RlgxTexture* tex, int dx, int dy, u8 r, u8 g, u8 b, u8 a)
+{
+    u8* base = (u8*)tex->data;
+
+    switch (tex->gxFormat)
+    {
+        case GX_TF_I8:
+        {
+            int tilesPerRow = tex->paddedW >> 3;
+            u8* tile = base + ((dy >> 2) * tilesPerRow + (dx >> 3)) * 32;
+            tile[(dy & 3) * 8 + (dx & 7)] = r;
+            break;
+        }
+        case GX_TF_IA8:
+        {
+            int tilesPerRow = tex->paddedW >> 2;
+            u8* tile = base + ((dy >> 2) * tilesPerRow + (dx >> 2)) * 32;
+            int idx = ((dy & 3) * 4 + (dx & 3)) * 2;
+            tile[idx] = a;
+            tile[idx + 1] = r;
+            break;
+        }
+        case GX_TF_RGB565:
+        {
+            int tilesPerRow = tex->paddedW >> 2;
+            u16* tile = (u16*)(base + ((dy >> 2) * tilesPerRow + (dx >> 2)) * 32);
+            u16 p = (u16)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+            tile[(dy & 3) * 4 + (dx & 3)] = p;
+            break;
+        }
+        case GX_TF_RGB5A3:
+        {
+            int tilesPerRow = tex->paddedW >> 2;
+            u16* tile = (u16*)(base + ((dy >> 2) * tilesPerRow + (dx >> 2)) * 32);
+            u16 p = (a >= 224)
+                        ? (u16)(0x8000 | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3))
+                        : (u16)(((a >> 5) << 12) | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+            tile[(dy & 3) * 4 + (dx & 3)] = p;
+            break;
+        }
+        case GX_TF_RGBA8:
+        {
+            int tilesPerRow = tex->paddedW >> 2;
+            u8* tile = base + ((dy >> 2) * tilesPerRow + (dx >> 2)) * 64;
+            int idx = ((dy & 3) * 4 + (dx & 3)) * 2;
+            tile[idx] = a;
+            tile[idx + 1] = r;
+            tile[32 + idx] = g;
+            tile[32 + idx + 1] = b;
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void rlUpdateTexture(unsigned int id, int offsetX, int offsetY, int width, int height, int format,
                      const void* data)
 {
-    (void)id;
-    (void)offsetX;
-    (void)offsetY;
-    (void)width;
-    (void)height;
-    (void)format;
-    (void)data;
+    RlgxTexture* tex = rlgxGetTexture(id);
+    if (tex == NULL || tex->data == NULL || data == NULL || width <= 0 || height <= 0) return;
+    // Ruta rápida: actualización de la textura completa
+    if (offsetX == 0 && offsetY == 0 && width == tex->width && height == tex->height)
+    {
+        switch (tex->gxFormat)
+        {
+            case GX_TF_I8:
+                rlgxSwizzleI8((u8*)tex->data, data, width, height, tex->paddedW, tex->paddedH);
+                break;
+            case GX_TF_IA8:
+                rlgxSwizzleIA8((u8*)tex->data, data, width, height, tex->paddedW, tex->paddedH);
+                break;
+            case GX_TF_RGB565:
+                rlgxSwizzleRGB565((u8*)tex->data, data, width, height, tex->paddedW, tex->paddedH);
+                break;
+            case GX_TF_RGB5A3:
+                rlgxSwizzleRGB5A3((u8*)tex->data, data, width, height, tex->paddedW, tex->paddedH,
+                                  format);
+                break;
+            case GX_TF_RGBA8:
+                rlgxSwizzleRGBA8((u8*)tex->data, data, width, height, tex->paddedW, tex->paddedH,
+                                 format);
+                break;
+            default:
+                break;
+        }
+    }
+    else
+    {
+        for (int y = 0; y < height; y++)
+        {
+            int dy = offsetY + y;
+            if (dy < 0 || dy >= tex->height) continue;
+            for (int x = 0; x < width; x++)
+            {
+                int dx = offsetX + x;
+                if (dx < 0 || dx >= tex->width) continue;
+                u8 r, g, b, a;
+                rlgxReadPixel(data, y * width + x, format, &r, &g, &b, &a);
+                rlgxWriteTexel(tex, dx, dy, r, g, b, a);
+            }
+        }
+    }
+    DCFlushRange(tex->data, tex->bufSize);
+    GX_InvalidateTexAll();
 }
 
 void rlGetGlTextureFormats(int format, unsigned int* glInternalFormat, unsigned int* glFormat,
@@ -2018,25 +2282,51 @@ unsigned char* rlReadScreenPixels(int width, int height)
 //------------------------------------------------------------------------------------
 // Functions Definition - Framebuffer management (fbo)
 //------------------------------------------------------------------------------------
-unsigned int rlLoadFramebuffer(void) { return 0; }
+unsigned int rlLoadFramebuffer(void)
+{
+    for (int i = 0; i < RLGX_MAX_FBOS; i++)
+    {
+        if (!rlgxFbos[i].used)
+        {
+            memset(&rlgxFbos[i], 0, sizeof(RlgxFramebuffer));
+            rlgxFbos[i].used = true;
+            return (unsigned int)(i + 1);
+        }
+    }
+    TRACELOG(LOG_ERROR, "RLGX: No free framebuffer slots (RLGX_MAX_FBOS)");
+    return 0;
+}
 
 void rlFramebufferAttach(unsigned int id, unsigned int texId, int attachType, int texType,
                          int mipLevel)
 {
-    (void)id;
-    (void)texId;
-    (void)attachType;
     (void)texType;
     (void)mipLevel;
+    RlgxFramebuffer* fb = rlgxGetFbo(id);
+    if (fb == NULL) return;
+    if (attachType == RL_ATTACHMENT_COLOR_CHANNEL0)
+        fb->colorTexId = texId;
+    else if (attachType == RL_ATTACHMENT_DEPTH)
+        fb->depthTexId = texId;
 }
 
 bool rlFramebufferComplete(unsigned int id)
 {
-    (void)id;
-    return false;
+    RlgxFramebuffer* fb = rlgxGetFbo(id);
+    return (fb != NULL && fb->colorTexId > 0);
 }
 
-void rlUnloadFramebuffer(unsigned int id) { (void)id; }
+void rlUnloadFramebuffer(unsigned int id)
+{
+    RlgxFramebuffer* fb = rlgxGetFbo(id);
+    if (fb == NULL) return;
+    if (RLGX.activeFboId == id)
+    {
+        RLGX.activeFboId = 0;
+        RLGX.fboRenderActive = false;
+    }
+    memset(fb, 0, sizeof(RlgxFramebuffer));
+}
 
 void rlCopyFramebuffer(int x, int y, int width, int height, int format, void* pixels)
 {
