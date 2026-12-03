@@ -400,6 +400,11 @@ void DisableCursor(void)
 // Swap back buffer with front buffer (screen drawing)
 void SwapScreenBuffer(void)
 {
+    f32 yscale = GX_GetYScaleFactor(platform.videoMode->efbHeight, platform.videoMode->xfbHeight);
+    u32 xfbHeight = GX_SetDispCopyYScale(yscale);
+    GX_SetDispCopySrc(0, 0, platform.videoMode->fbWidth, platform.videoMode->efbHeight);
+    GX_SetDispCopyDst(platform.videoMode->fbWidth, (u16)xfbHeight);
+
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
     GX_SetColorUpdate(GX_TRUE);
     GX_SetAlphaUpdate(GX_TRUE);
@@ -1017,17 +1022,10 @@ int InitPlatform(void)
     CORE.Window.display.width = platform.videoMode->fbWidth;
     CORE.Window.display.height = platform.videoMode->xfbHeight;
     CORE.Window.screen.width = platform.videoMode->fbWidth;
-    CORE.Window.screen.height = platform.videoMode->xfbHeight;
+    CORE.Window.screen.height = platform.videoMode->efbHeight;
 
     CORE.Window.ready = true;
-
-    if ((CORE.Window.screen.width != CORE.Window.render.width) ||
-        (CORE.Window.screen.height != CORE.Window.render.height))
-    {
-        CORE.Window.screenScale =
-            MatrixScale((float)CORE.Window.render.width / (float)CORE.Window.screen.width,
-                        (float)CORE.Window.render.height / (float)CORE.Window.screen.height, 1.0f);
-    }
+    CORE.Window.screenScale = MatrixIdentity();
 
     TRACELOG(LOG_INFO, "DISPLAY: Device initialized successfully %s",
              FLAG_IS_SET(CORE.Window.flags, FLAG_WINDOW_HIGHDPI) ? "(HighDPI)" : "");
