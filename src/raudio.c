@@ -172,6 +172,23 @@ typedef struct tagBITMAPINFOHEADER {
 // Threading model: Default: [0] COINIT_MULTITHREADED: COM calls objects on any thread (free threading)
 #define MA_COINIT_VALUE  2              // [2] COINIT_APARTMENTTHREADED: Each object has its own thread (apartment model)
 
+#if defined(PLATFORM_WII) || defined(PLATFORM_GAMECUBE)
+    #define OGC_AUDIO_BACKEND    1
+    #define OGC_AUDIO_BUFFERS    4                  // 4 DMA buffers: 2 in hardware AI pipeline + 1 queued + 1 writing
+    #define OGC_AUDIO_FRAMES     1024               // 1024 stereo s16 frames = 4096 bytes (~21.3ms @ 48kHz)
+    #define OGC_AUDIO_STACK_SIZE (16*1024)
+    #define MA_NO_DEVICE_IO
+    #define MA_NO_THREADING
+    #define MA_NO_RUNTIME_LINKING
+    #define AUDIO_DEVICE_SAMPLE_RATE 48000
+    #include <malloc.h>
+    #include <ogc/audio.h>
+    #include <ogc/cache.h>
+    #include <ogc/irq.h>
+    #include <ogc/lwp.h>
+    #include <ogc/mutex.h>
+#endif
+
 #define MINIAUDIO_IMPLEMENTATION
 //#define MA_DEBUG_OUTPUT
 #include "external/miniaudio.h"         // Audio device initialization and management
@@ -381,11 +398,40 @@ struct rAudioProcessor {
 
 #define AudioBuffer rAudioBuffer    // WARNING: Renamed to avoid symbol collision with CoreAudio (macOS) AudioBuffer type
 
+#if defined(OGC_AUDIO_BACKEND)
+    typedef mutex_t ma_mutex;
+    static inline ma_result ma_mutex_init(ma_mutex *m) { return (LWP_MutexInit(m, false) == 0) ? MA_SUCCESS : MA_ERROR; }
+    static inline void ma_mutex_uninit(ma_mutex *m)    { LWP_MutexDestroy(*m); }
+    static inline void ma_mutex_lock(ma_mutex *m)      { LWP_MutexLock(*m); }
+    static inline void ma_mutex_unlock(ma_mutex *m)    { LWP_MutexUnlock(*m); }
+#endif
+
 // Audio data context
 typedef struct AudioData {
     struct {
+#if defined(OGC_AUDIO_BACKEND)
+        struct {
+            ma_uint32 sampleRate;
+            struct {
+                ma_format format;
+                ma_uint32 channels;
+                ma_uint32 internalPeriodSizeInFrames;
+            } playback;
+        } device;
+        lwp_t audioThread;
+        lwpq_t audioQueue;
+        volatile bool threadRunning;
+        s16 *dmaBuffers[OGC_AUDIO_BUFFERS];
+        s16 *silenceBuffer;
+        float *mixBuffer;
+        volatile int dmaReadIdx;
+        volatile int dmaWriteIdx;
+        volatile int dmaQueued;
+        float masterVolume;
+#else
         ma_context context;         // miniaudio context data
         ma_device device;           // miniaudio device
+#endif
         ma_mutex lock;              // miniaudio mutex lock
         bool isReady;               // Check if audio device is ready
         size_t pcmBufferSize;       // Pre-allocated buffer size
@@ -398,6 +444,8 @@ typedef struct AudioData {
     } Buffer;
     rAudioProcessor *mixedProcessor;
 } AudioData;
+
+
 
 //----------------------------------------------------------------------------------
 // Global Variables Definition
@@ -415,13 +463,19 @@ static AudioData AUDIO = {          // Global AUDIO context
 //----------------------------------------------------------------------------------
 // Module Internal Functions Declaration
 //----------------------------------------------------------------------------------
+#if !defined(OGC_AUDIO_BACKEND)
 static void OnLog(void *pUserData, ma_uint32 level, const char *pMessage);
+#endif
 
 // Reads audio data from an AudioBuffer object in internal/device formats
 static ma_uint32 ReadAudioBufferFramesInInternalFormat(AudioBuffer *audioBuffer, void *framesOut, ma_uint32 frameCount);
 static ma_uint32 ReadAudioBufferFramesInMixingFormat(AudioBuffer *audioBuffer, float *framesOut, ma_uint32 frameCount);
 
+#if defined(OGC_AUDIO_BACKEND)
+static void OnSendAudioDataToDevice(void *pDevice, void *pFramesOut, const void *pFramesInput, ma_uint32 frameCount);
+#else
 static void OnSendAudioDataToDevice(ma_device *pDevice, void *pFramesOut, const void *pFramesInput, ma_uint32 frameCount);
+#endif
 static void MixAudioFrames(float *framesOut, const float *framesIn, ma_uint32 frameCount, AudioBuffer *buffer);
 
 static bool IsAudioBufferPlayingInLockedState(AudioBuffer *buffer);
@@ -462,9 +516,154 @@ void UntrackAudioBuffer(AudioBuffer *buffer);
 // Module Functions Definition - Audio Device initialization and Closing
 //----------------------------------------------------------------------------------
 
+#if defined(OGC_AUDIO_BACKEND)
+static void OgcFreeAudioBuffers(void)
+{
+    for (int i = 0; i < OGC_AUDIO_BUFFERS; i++)
+    {
+        free(AUDIO.System.dmaBuffers[i]);
+        AUDIO.System.dmaBuffers[i] = NULL;
+    }
+    free(AUDIO.System.silenceBuffer);
+    AUDIO.System.silenceBuffer = NULL;
+    RL_FREE(AUDIO.System.mixBuffer);
+    AUDIO.System.mixBuffer = NULL;
+}
+
+static void OgcAudioDmaCallback(void)
+{
+    const u32 bufBytes = OGC_AUDIO_FRAMES*AUDIO_DEVICE_CHANNELS*sizeof(s16);
+
+    if (AUDIO.System.dmaQueued > 0)
+    {
+        AUDIO_InitDMA((u32)AUDIO.System.dmaBuffers[AUDIO.System.dmaReadIdx], bufBytes);
+        AUDIO.System.dmaReadIdx = (AUDIO.System.dmaReadIdx + 1) % OGC_AUDIO_BUFFERS;
+        AUDIO.System.dmaQueued--;
+    }
+    else
+    {
+        AUDIO_InitDMA((u32)AUDIO.System.silenceBuffer, bufBytes);
+    }
+
+    LWP_ThreadSignal(AUDIO.System.audioQueue);
+}
+
+static void *OgcAudioThread(void *arg)
+{
+    (void)arg;
+    const u32 sampleCount = OGC_AUDIO_FRAMES*AUDIO_DEVICE_CHANNELS;
+    const u32 bufBytes = sampleCount*sizeof(s16);
+
+    while (AUDIO.System.threadRunning)
+    {
+        while (AUDIO.System.threadRunning && (AUDIO.System.dmaQueued < (OGC_AUDIO_BUFFERS - 2)))
+        {
+            OnSendAudioDataToDevice(NULL, AUDIO.System.mixBuffer, NULL, OGC_AUDIO_FRAMES);
+
+            s16 *dst = AUDIO.System.dmaBuffers[AUDIO.System.dmaWriteIdx];
+            const float *src = AUDIO.System.mixBuffer;
+            float gain = AUDIO.System.masterVolume;
+
+            for (u32 i = 0; i < sampleCount; i++)
+            {
+                float s = src[i]*gain;
+                if (s > 1.0f) s = 1.0f;
+                else if (s < -1.0f) s = -1.0f;
+                dst[i] = (s16)(s*32767.0f);
+            }
+
+            DCFlushRange(dst, bufBytes);
+            AUDIO.System.dmaWriteIdx = (AUDIO.System.dmaWriteIdx + 1) % OGC_AUDIO_BUFFERS;
+
+            u32 level = IRQ_Disable();
+            AUDIO.System.dmaQueued++;
+            IRQ_Restore(level);
+        }
+
+        if (AUDIO.System.threadRunning) LWP_ThreadSleep(AUDIO.System.audioQueue);
+    }
+
+    return NULL;
+}
+#endif
+
 // Initialize audio device
 void InitAudioDevice(void)
 {
+#if defined(OGC_AUDIO_BACKEND)
+    if (AUDIO.System.isReady) return;
+
+    const u32 sampleCount = OGC_AUDIO_FRAMES*AUDIO_DEVICE_CHANNELS;
+    const u32 bufBytes = sampleCount*sizeof(s16);
+
+    AUDIO.System.device.sampleRate = AUDIO_DEVICE_SAMPLE_RATE;
+    AUDIO.System.device.playback.format = AUDIO_DEVICE_FORMAT;
+    AUDIO.System.device.playback.channels = AUDIO_DEVICE_CHANNELS;
+    AUDIO.System.device.playback.internalPeriodSizeInFrames = OGC_AUDIO_FRAMES;
+    AUDIO.System.masterVolume = 1.0f;
+    AUDIO.System.dmaReadIdx = 0;
+    AUDIO.System.dmaWriteIdx = 0;
+    AUDIO.System.dmaQueued = 0;
+
+    if (ma_mutex_init(&AUDIO.System.lock) != MA_SUCCESS)
+    {
+        TRACELOG(LOG_WARNING, "AUDIO: Failed to create LWP mutex for mixing");
+        return;
+    }
+
+    bool allocOk = true;
+    for (int i = 0; i < OGC_AUDIO_BUFFERS; i++)
+    {
+        AUDIO.System.dmaBuffers[i] = (s16 *)memalign(32, bufBytes);
+        if (AUDIO.System.dmaBuffers[i] == NULL) allocOk = false;
+        else
+        {
+            memset(AUDIO.System.dmaBuffers[i], 0, bufBytes);
+            DCFlushRange(AUDIO.System.dmaBuffers[i], bufBytes);
+        }
+    }
+    AUDIO.System.silenceBuffer = (s16 *)memalign(32, bufBytes);
+    AUDIO.System.mixBuffer = (float *)RL_CALLOC(sampleCount, sizeof(float));
+
+    if (!allocOk || (AUDIO.System.silenceBuffer == NULL) || (AUDIO.System.mixBuffer == NULL))
+    {
+        TRACELOG(LOG_WARNING, "AUDIO: Failed to allocate OGC audio buffers");
+        OgcFreeAudioBuffers();
+        ma_mutex_uninit(&AUDIO.System.lock);
+        return;
+    }
+
+    memset(AUDIO.System.silenceBuffer, 0, bufBytes);
+    DCFlushRange(AUDIO.System.silenceBuffer, bufBytes);
+
+    LWP_InitQueue(&AUDIO.System.audioQueue);
+    AUDIO.System.threadRunning = true;
+
+    if (LWP_CreateThread(&AUDIO.System.audioThread, OgcAudioThread, NULL, NULL, OGC_AUDIO_STACK_SIZE, 80) != 0)
+    {
+        TRACELOG(LOG_WARNING, "AUDIO: Failed to create LWP audio thread");
+        AUDIO.System.threadRunning = false;
+        LWP_CloseQueue(AUDIO.System.audioQueue);
+        OgcFreeAudioBuffers();
+        ma_mutex_uninit(&AUDIO.System.lock);
+        return;
+    }
+
+    AUDIO_Init(NULL);
+    AUDIO_SetDSPSampleRate(AI_SAMPLERATE_48KHZ);
+    AUDIO_RegisterDMACallback(OgcAudioDmaCallback);
+    AUDIO_InitDMA((u32)AUDIO.System.silenceBuffer, bufBytes);
+    AUDIO_StartDMA();
+
+    TRACELOG(LOG_INFO, "AUDIO: Device initialized successfully");
+    TRACELOG(LOG_INFO, "    > Backend:       libogc | AI DMA + LWP (direct 48kHz)");
+    TRACELOG(LOG_INFO, "    > Format:        32-bit IEEE Floating Point -> 16-bit Signed Integer (BE)");
+    TRACELOG(LOG_INFO, "    > Channels:      %d -> %d", AUDIO_DEVICE_CHANNELS, AUDIO_DEVICE_CHANNELS);
+    TRACELOG(LOG_INFO, "    > Sample rate:   %d -> %d", AUDIO.System.device.sampleRate, AUDIO_DEVICE_SAMPLE_RATE);
+    TRACELOG(LOG_INFO, "    > Buffer size:   %d frames x %d (%d bytes)", OGC_AUDIO_FRAMES, OGC_AUDIO_BUFFERS, bufBytes);
+
+    AUDIO.System.isReady = true;
+#else
     // Init audio context
     ma_context_config ctxConfig = ma_context_config_init();
     ma_log_callback_init(OnLog, NULL);
@@ -527,6 +726,7 @@ void InitAudioDevice(void)
     TRACELOG(LOG_INFO, "    > Periods size:  %d", AUDIO.System.device.playback.internalPeriodSizeInFrames*AUDIO.System.device.playback.internalPeriods);
 
     AUDIO.System.isReady = true;
+#endif
 }
 
 // Close the audio device for all contexts
@@ -534,10 +734,24 @@ void CloseAudioDevice(void)
 {
     if (AUDIO.System.isReady)
     {
+#if defined(OGC_AUDIO_BACKEND)
+        AUDIO.System.threadRunning = false;
+        AUDIO_StopDMA();
+        AUDIO_RegisterDMACallback(NULL);
+
+        LWP_ThreadSignal(AUDIO.System.audioQueue);
+        LWP_JoinThread(AUDIO.System.audioThread, NULL);
+
+        LWP_CloseQueue(AUDIO.System.audioQueue);
+        ma_mutex_uninit(&AUDIO.System.lock);
+
+        OgcFreeAudioBuffers();
+#else
         // Stop the device first (joins the callback thread) before destroying the mutex it locks
         ma_device_uninit(&AUDIO.System.device);
         ma_mutex_uninit(&AUDIO.System.lock);
         ma_context_uninit(&AUDIO.System.context);
+#endif
 
         AUDIO.System.isReady = false;
         RL_FREE(AUDIO.System.pcmBuffer);
@@ -558,14 +772,22 @@ bool IsAudioDeviceReady(void)
 // Set master volume (listener)
 void SetMasterVolume(float volume)
 {
+#if defined(OGC_AUDIO_BACKEND)
+    AUDIO.System.masterVolume = (volume < 0.0f) ? 0.0f : volume;
+#else
     ma_device_set_master_volume(&AUDIO.System.device, volume);
+#endif
 }
 
 // Get master volume (listener)
 float GetMasterVolume(void)
 {
     float volume = 0.0f;
+#if defined(OGC_AUDIO_BACKEND)
+    volume = AUDIO.System.masterVolume;
+#else
     ma_device_get_master_volume(&AUDIO.System.device, &volume);
+#endif
     return volume;
 }
 
@@ -2346,11 +2568,13 @@ void DetachAudioMixedProcessor(AudioCallback process)
 //----------------------------------------------------------------------------------
 // Module Internal Functions Definition
 //----------------------------------------------------------------------------------
+#if !defined(OGC_AUDIO_BACKEND)
 // Log callback function
 static void OnLog(void *pUserData, ma_uint32 level, const char *pMessage)
 {
     TRACELOG(LOG_WARNING, "miniaudio: %s", pMessage);   // All log messages from miniaudio are errors
 }
+#endif
 
 // Reads audio data from an AudioBuffer object in internal format
 static ma_uint32 ReadAudioBufferFramesInInternalFormat(AudioBuffer *audioBuffer, void *framesOut, ma_uint32 frameCount)
@@ -2531,12 +2755,22 @@ static ma_uint32 ReadAudioBufferFramesInMixingFormat(AudioBuffer *audioBuffer, f
 // Sending audio data to device callback function
 // This function will be called when miniaudio needs more data
 // NOTE: All the mixing takes place here
+#if defined(OGC_AUDIO_BACKEND)
+static void OnSendAudioDataToDevice(void *pDevice, void *pFramesOut, const void *pFramesInput, ma_uint32 frameCount)
+{
+    (void)pDevice;
+    (void)pFramesInput;
+
+    // Mixing is basically an accumulation, need to initialize the output buffer to 0
+    memset(pFramesOut, 0, frameCount*AUDIO_DEVICE_CHANNELS*ma_get_bytes_per_sample(AUDIO_DEVICE_FORMAT));
+#else
 static void OnSendAudioDataToDevice(ma_device *pDevice, void *pFramesOut, const void *pFramesInput, ma_uint32 frameCount)
 {
     (void)pDevice;
 
     // Mixing is basically an accumulation, need to initialize the output buffer to 0
     memset(pFramesOut, 0, frameCount*pDevice->playback.channels*ma_get_bytes_per_sample(pDevice->playback.format));
+#endif
 
     // Using a mutex here for thread-safety which makes things not real-time
     // This is unlikely to be necessary for this project, but it can be reconsidered

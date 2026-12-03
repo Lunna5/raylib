@@ -17,7 +17,7 @@
                 "PLATFORM": "Wii",
                 "BUILD_EXAMPLES": "OFF",
                 "BUILD_TESTS": "ON",
-                "USE_AUDIO": "OFF",
+                "USE_AUDIO": "ON",
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_BUILD_TYPE": "Debug",
                 "DKP_OGC_PLATFORM_LIBRARY": "libogc"
@@ -34,7 +34,7 @@
                 "PLATFORM": "GameCube",
                 "BUILD_EXAMPLES": "OFF",
                 "BUILD_TESTS": "ON",
-                "USE_AUDIO": "OFF",
+                "USE_AUDIO": "ON",
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_BUILD_TYPE": "Debug",
                 "DKP_OGC_PLATFORM_LIBRARY": "libogc"
